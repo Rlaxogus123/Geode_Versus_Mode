@@ -1,5 +1,26 @@
 # Changelog
 
+## v1.2.0 (2026-12-13)
+
+### Ranked
+- Stars & Orbs (optional): a new box on the Cup Select screen (Ranked Match), between the two cups. With it on, your Ranked battles are played on the real map saved in GD instead of a copy, and GD saves the records and rewards itself like normal play: clearing the map gives you its stars and orbs, and your attempts and best % count. Before it turns on, a notice explains how it works and that it can change your star / orb totals on GD's leaderboards, and you have to press "I Understand". Turning it off needs no confirmation.
+- With Stars & Orbs on, a result that comes while you are in an attempt waits until that attempt ends (you die, clear, restart or leave, or the map's play time plus 10 seconds has passed). You keep playing it like normal play, but nothing after the result counts for the match.
+- Spectator mode doesn't count in GD: once your lives are used up or your result is decided, the map plays on as before, but nothing you do there gives stars or orbs or changes the map's record. A red "NO STARS & ORBS IN SPECTATOR MODE" banner shows it, and the notice says it too. Watching your opponent live doesn't change your map's record either.
+- A map that wasn't in your saved levels before the battle is taken out of them again when the battle ends. The stars, orbs, coins and clear you got stay in GD's stats; only that map's best % and attempt count go with it. A map that was already saved stays as it was.
+- Maps with start positions are still played on a copy, and a clear made with a hack on doesn't count.
+- The stars and orbs you got are shown with GD's reward effect after the battle; on the Season 2 screen it comes after the rating animation, below the result panel.
+
+### Rooms
+- Stars & Orbs in Public Rooms: the host can turn on Stars & Orbs in Game Rules (1:1 rooms) or Group Rules (Group rooms). Battles in that room are then played on the real map and count in GD the same way as Ranked with Stars & Orbs, with the same notice before it turns on. It needs Practice and Hacks off and the speed at 1x; otherwise the box stays off. The room list and the room's rules show "STARS & ORBS" for such rooms.
+- When the result comes while a player is still in an attempt, that player finishes it like in Ranked, and the others wait in spectator mode ("Waiting for (name)'s last attempt...") and can watch it live. The result shows when that attempt ends (or when that player's game stops answering for 10 seconds, or after the map's play time plus 10 seconds). The next round can't start before that, and leaving the room doesn't cut that player's attempt.
+
+### Fixes
+- 2.2091 (iOS): the game crashed when opening Public Room or Ranked Match, and some buttons (the notification bell, the Argon badge) showed a pink and black square. The 2.2091 build used a wrong iOS address for a few GD and cocos functions (an empty sprite, a level from GD's saved list, an action sequence); it now uses the bindings with the fixed addresses.
+- 2.2081 and 2.2091 players in the same match: the game showed "Firebase database rules denied this request.", and a 2.2081 player could wait for the other player until the match was canceled. The two versions write whole-number decimals differently (0.0 and 0); the server now takes both.
+
+### Season 2
+- Map bans: the maps' version, likes and upload date show up within a few seconds instead of near the end of the ban timer. Versus now asks GD for all five maps' details at once when the maps are drawn, and downloads all five levels before their music.
+
 ## v1.1.1 (2026-11-26)
 
 ### Fixes

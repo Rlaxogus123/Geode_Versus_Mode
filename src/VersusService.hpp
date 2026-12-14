@@ -131,6 +131,10 @@ struct GameRules {
     int timeType = 0;
     int timeSeconds = 90;
     int timePercent = 150;
+    // 별·오브(1.2.0, 방장이 켜는 방 규칙 - 1:1과 그룹): 대결을 GD에 저장된 진짜 맵으로 하고(GD가 평소 플레이처럼 기록),
+    // 결과가 나올 때 아직 시도 중인 좌석은 그 시도를 끝까지 하고 나머지는 기다린다(보류, BattleSession). 연습·핵 허용·
+    // 1배가 아닌 속도와는 같이 못 켠다(서버가 거절). 없으면 꺼짐 - 다른 방은 달라지는 것이 없다.
+    bool starsOrbs = false;
     bool operator==(GameRules const&) const = default;
     // 목숨제 + 연습 아님일 때만 목숨 수가 맵 길이를 따라간다 (autoLives).
     bool livesFollowMap() const { return autoLives && mode == 0 && !practice; }
@@ -284,6 +288,12 @@ struct ReplayFile {
     int64_t level = 0, at = 0;
 };
 using AttemptsCallback = std::function<void(std::vector<AttemptRecord>, std::vector<AttemptRecord>, std::string)>;
+// 별·오브 방: 결과 뒤 한 좌석의 보류(on = 마지막 시도를 아직 하는 중, percent = 그 퍼센트, at = 그 게임이 마지막으로 알린 서버 시각).
+struct SeatHold {
+    bool on = false;
+    int percent = 0;
+    int64_t at = 0;
+};
 // 1v1 전투의 진행/결과 상태. hostReroll / guestReroll은 맵 재추첨 투표 시각이다.
 struct BattleInfo {
     std::string id;
@@ -298,9 +308,17 @@ struct BattleInfo {
     int64_t timeLimitMs = 0;  // 시간제의 길이(ms, 첫 로딩 때 정해진다; 0 = 없음)
     BattlePlayerState host;
     BattlePlayerState guest;
+    // 별·오브 방: 결과 뒤 각 좌석의 보류(서버의 hold_after_finish). 규칙에 starsOrbs가 있는 방만 갖는다(랭크는 없음).
+    std::optional<SeatHold> hostHold, guestHold;
 };
 // 맵 재추첨 투표 유효 시간(ms).
 inline constexpr int64_t kRerollVoteWindowMs = 20'000;
+// 보류 중인 좌석의 게임이 이만큼 조용하면 다른 사람은 더 기다리지 않는다(= 서버 HOLD_SILENCE_MS).
+inline constexpr int64_t kHoldSilenceMs = 10'000;
+inline bool holdFresh(SeatHold const& hold, int64_t serverNow) { return hold.on && serverNow - hold.at < kHoldSilenceMs; }
+inline bool holdFresh(std::optional<SeatHold> const& hold, int64_t serverNow) {
+    return hold && holdFresh(*hold, serverNow);
+}
 // 1v1 방의 전체 상태. Group 방도 화면 재사용을 위해 이 구조로 변환되어 쓰인다 (syncGroupRoom).
 struct RoomInfo {
     std::string id;
@@ -372,10 +390,17 @@ struct GroupBattle {
     std::vector<int> first;
     int64_t timeLimitMs = 0;  // 시간제의 길이(ms)
     bool statesFinal = false;
+    std::map<std::string, SeatHold> hold;  // 별·오브 방: uid -> 결과 뒤 그 좌석의 보류
     int seatOf(std::string const& uid) const {
         for (size_t i = 0; i < seats.size(); ++i)
             if (seats[i].profile.uid == uid) return static_cast<int>(i);
         return -1;
+    }
+    // (except가 아닌) 어떤 좌석이 아직 마지막 시도를 하는 중이고 최근에 그렇다고 알렸는지.
+    bool holdActive(int64_t serverNow, std::string const& except = {}) const {
+        for (auto const& [uid, entry] : hold)
+            if (uid != except && holdFresh(entry, serverNow)) return true;
+        return false;
     }
 };
 // Group 방 전체 상태 (멤버, 규칙, 현재 전투, 시작 카운트다운 시각 startAt 등).
@@ -999,9 +1024,10 @@ public:
     void joinGroup(std::string id, std::string pin, Done callback);
     void kickGroupMember(std::string uid, bool ban, Done callback);
     void handOverGroup(std::string uid, Done callback);
-    // time: 시간제의 timeType / timeSeconds / timePercent만 쓴다.
+    // time: 시간제의 timeType / timeSeconds / timePercent만 쓴다. starsOrbs: 별·오브 상자가 보낼 때만(없으면 서버가 그대로 둔다).
     void configureGroup(int attempts, int maxPlayers, int speed, bool autoLives, int mode, bool practice,
-                        int targetPercent, GameRules const& time, Done callback);
+                        int targetPercent, GameRules const& time, Done callback,
+                        std::optional<bool> starsOrbs = std::nullopt);
     void stopGroupStart(Done callback);
     void markGroupResultShown(std::string battleId);
     bool groupResultShown(std::string const& battleId) const;
@@ -1021,6 +1047,9 @@ public:
     void markLoaded(std::string launchId, Done callback);
     void cancelLaunch(std::string launchId, Done callback);
     void reportBattle(BattlePlayerState progress, bool sendPosition, Done callback);
+    // 별·오브 방: 결과 뒤 이 좌석의 보류 - 마지막 시도를 하는 동안 그 퍼센트, 끝나면 on=false(1:1은 "hold" 방 동작,
+    // 그룹은 PUT groups/<id>/hold). 이 좌석에 보류가 없으면(랭크, 규칙 없는 방) 거절되고 아무것도 안 바뀐다.
+    void reportHold(bool on, int percent, Done callback);
     void queueForfeit(BattlePlayerState progress);
     // Ranked / Season 2 조회와 Plaza, Live 교환.
     void fetchRankedState(RankedStateCallback callback);

@@ -34,6 +34,8 @@ void resetAudioSpeed();
 void noteStep(GJBaseGameLayer* layer, float stepDelta);
 // 그룹 배틀에서 결과가 확정된 플레이어의 일시 정지 메뉴인지.
 bool groupSpectatorPause(GJBaseGameLayer* layer);
+// 이 레이어의 대결이 관전자 모드(free play)인지 - 별·오브(진짜 맵)는 그동안 GD에 아무것도 남기지 않는다.
+bool spectatorMode(GJBaseGameLayer* layer);
 // free play 중 특정 플레이어를 실시간으로 관전하기 시작한다.
 bool spectatePlayer(std::string const& uid, std::string const& name);
 // 현재 관전 중인 플레이어의 uid.

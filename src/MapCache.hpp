@@ -43,6 +43,11 @@ void ensureMapCached(int64_t levelID, Done callback, AudioNeed need = AudioNeed:
                      bool keepSaved = false);
 // 배틀용으로만 받은 레벨을 GD 저장(Saved) 목록에서 곧 빼도록 예약한다.
 void dropFromSaved(int64_t levelID, GJGameLevel* level);
+// 별·오브(진짜 맵으로 하는 대결): 대결 동안만 이 맵을 GD Saved에 둔다(GD가 그 레벨 객체에 기록하도록). 원래 Saved에
+// 있던 맵은 그대로, 없던 맵(Versus가 대결용으로만 받은 맵)은 넣어 두었다가 giveBackSaved가 대결 뒤 다시 뺀다
+// (별·오브·클리어·코인은 GD 통계에 남고, 그 맵의 최고 %·시도 수는 Saved와 함께 남지 않는다).
+void borrowSaved(int64_t levelID);
+void giveBackSaved(int64_t levelID);
 // GD 저장 목록에 있는 레벨인지.
 bool inGdSaved(int64_t levelID);
 // 해당 맵의 준비 작업(대기열 포함)을 취소한다.
@@ -62,6 +67,10 @@ std::string mapSilenceText(MapSilence silence);
 void preloadBattleAssets();
 // 메모리에 있거나 GD에 저장된 레벨 객체를 돌려준다(없으면 nullptr).
 GJGameLevel* cachedLevel(int64_t levelID);
+// v1.2.0: 맵 정보(버전, 좋아요, 길이 등)만 GD 검색으로 미리 받는다. 이미 받았거나 묻는 중인 ID는 다시 묻지 않는다.
+void prefetchMapInfo(std::vector<int64_t> const& levelIDs);
+// 레벨을 받았으면 그 레벨, 아니면 검색으로 받은 정보만 있는 레벨(업로드 시기는 비어 있음). 둘 다 없으면 nullptr.
+GJGameLevel* mapInfoLevel(int64_t levelID);
 // 맵의 플레이 시간 추정(초). 알 수 없으면 음수.
 double mapPlaySeconds(int64_t levelID);
 // 2인 모드 여부(1/0), 모르면 -1.

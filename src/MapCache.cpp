@@ -8,6 +8,8 @@
 #include <Geode/Geode.hpp>
 #include <Geode/binding/GameLevelManager.hpp>
 #include <Geode/binding/GJGameLevel.hpp>
+#include <Geode/binding/GJSearchObject.hpp>
+#include <Geode/binding/LevelManagerDelegate.hpp>
 #include <Geode/binding/LevelDownloadDelegate.hpp>
 #include <Geode/binding/MusicDownloadManager.hpp>
 #include <Geode/binding/MusicDownloadDelegate.hpp>
@@ -21,6 +23,7 @@
 #include <map>
 #include <set>
 #include <utility>
+#include <vector>
 
 using namespace geode::prelude;
 namespace {
@@ -83,6 +86,7 @@ class Cache final : public CCNode, public LevelDownloadDelegate, public MusicDow
     std::map<int, Ref<GJGameLevel>> unsaveSoon;
     std::map<int, std::string> unsaved;
     std::set<int> keepSaved;
+    std::map<int, std::string> borrowed;  // 별·오브 대결 동안만 Saved에 넣어 둔 맵(id -> 키)
     // 레벨 다운로드를 보내기 전에 그 레벨이 GD Saved에 이미 있었는지(레벨 ID별: 늦게 온 응답도 정리한다).
     std::map<int, bool> wasSaved;
     uint64_t useCounter = 0;
@@ -515,6 +519,36 @@ public:
         }
         unsaved.erase(found);
     }
+    // 별·오브(진짜 맵) 대결 동안만 이 맵을 GD Saved에 둔다(GD가 그 레벨 객체에 직접 기록하도록). 이미 Saved에 있던
+    // 맵(플레이어의 것)은 그대로 두고, 없던 맵(Versus가 대결용으로만 받은 맵)은 넣었다가 대결 뒤 giveBack이 다시 뺀다.
+    void borrow(int id) {
+        auto* saved = savedLevels();
+        auto* value = level(id);
+        if (!saved || !value) return;
+        bool const leaving = unsaveSoon.erase(id) > 0;  // (곧 뺄 예정이던 맵 = Versus가 대결용으로만 받은 맵)
+        if (auto const current = savedKey(saved, id); !current.empty()) {
+            if (leaving && !keepSaved.contains(id)) borrowed[id] = current;  // (대결 뒤에 뺀다)
+            return;
+        }
+        auto found = unsaved.find(id);
+        std::string const key = found != unsaved.end() ? found->second : std::to_string(id);
+        saved->setObject(value, std::string(key));
+        if (found != unsaved.end()) unsaved.erase(found);
+        borrowed[id] = key;
+        log::info("Versus map {}: in GD's Saved for the battle (stars & orbs: the real map)", id);
+    }
+    void giveBack(int id) {
+        auto found = borrowed.find(id);
+        if (found == borrowed.end()) return;
+        borrowed.erase(found);
+        if (keepSaved.contains(id)) return;  // (그 사이 LIVE에서 직접 플레이: 플레이어의 것)
+        auto* saved = savedLevels();
+        auto const key = savedKey(saved, id);
+        if (key.empty()) return;
+        saved->removeObjectForKey(std::string(key));
+        unsaved[id] = key;
+        log::info("Versus map {}: out of GD's Saved again after the battle (it was not there before)", id);
+    }
 
 private:
     // 예약된 레벨을 GD Saved 목록에서 실제로 제거한다.
@@ -607,6 +641,23 @@ public:
             if (!versus::gdnet::download(pendingID, this))
                 log::info("Versus map {}: GD is already downloading it; waiting for that answer", pendingID);
             return;
+        }
+        // v1.2.0: 미리 받기는 레벨부터. 미리 받기만 하는 작업의 레벨이 왔는데 대기열에 아직 레벨이 없는 맵이
+        // 있으면, 이 작업의 오디오는 뒤로 미루고 그 맵의 레벨을 먼저 받는다. 맵 하나의 노래를 다 받아야 다음 맵의
+        // 레벨을 물었기 때문에, 시즌 2 밴 카드의 맵 정보(업로드 시기 등)가 맵 수만큼 늦게 떴다. 미룬 작업은 레벨을
+        // 받아 둔 작업들 뒤에 두어 오디오는 거의 원래 순서대로 받는다. 실제로 플레이할 맵(미리 받기가 아닌 호출자)은
+        // 미루지 않는다.
+        if (!watchingMusic && prefetchOnly()) {
+            auto waiting = std::find_if(queue.begin(), queue.end(), [&](Job const& job) { return !level(job.id); });
+            if (waiting != queue.end()) {
+                Job next = std::move(*waiting);
+                auto const at = queue.erase(waiting);
+                queue.insert(at, std::move(*current));
+                queue.push_front(std::move(next));
+                current.reset();
+                timer = 0.f;
+                return;
+            }
         }
         // 건너뛰기는 레벨 다운로드/검증 후에만 완료하며, 추가 오디오 요청을 만들지 않는다.
         if (audioSkipped(current->id)) {
@@ -731,6 +782,110 @@ public:
         }
     }
 };
+// v1.2.0: 맵 정보(버전, 좋아요, 길이 등)만 GD 검색 한 번으로 받아 두는 싱글턴. 레벨 데이터를 받기 전에도 맵 카드에
+// 정보를 보일 수 있게 한다. 업로드 시기는 검색 응답에 없어서 레벨을 받은 뒤에 채워진다. 응답이 12초 안에 없거나
+// 실패하면 2초 뒤 한 번 더 묻고, 그래도 안 되면 레벨 다운로드를 기다린다. 응답은 GdRequests 라우터로 받는다.
+class InfoLookup final : public CCNode, public LevelManagerDelegate {
+    std::map<int, Ref<GJGameLevel>> m_infos;
+    std::vector<int> m_wanted, m_asking;
+    std::map<int, int> m_tries;
+    std::string m_key;
+    Ref<GJSearchObject> m_search;
+    bool m_pending = false;
+    Clock::time_point m_askedAt, m_retryAt;
+
+    bool owns(char const* key) const { return m_pending && key && m_key == key; }
+    // 요청을 끝낸다. 실패면 물었던 ID를 다시 물을 목록에 넣는다(ID마다 2번까지).
+    void done(bool failed) {
+        if (m_pending) versus::gdnet::drop(m_key);
+        m_pending = false;
+        versus::gdnet::release(this);
+        m_search = nullptr;
+        if (failed) {
+            for (int id : std::exchange(m_asking, {}))
+                if (m_tries[id] < 2 && !m_infos.contains(id)) m_wanted.push_back(id);
+            m_retryAt = Clock::now() + std::chrono::seconds(2);
+        }
+        m_asking.clear();
+    }
+
+public:
+    static InfoLookup& get() {
+        static auto* value = [] {
+            auto* node = new InfoLookup;
+            node->init();
+            CCDirector::sharedDirector()->getScheduler()->scheduleUpdateForTarget(node, 1, false);
+            node->release();
+            return node;
+        }();
+        return *value;
+    }
+    GJGameLevel* find(int id) {
+        auto found = m_infos.find(id);
+        return found == m_infos.end() ? nullptr : found->second.data();
+    }
+    void want(std::vector<int64_t> const& ids) {
+        for (auto const value : ids) {
+            if (value <= 0 || value > std::numeric_limits<int>::max()) continue;
+            int const id = static_cast<int>(value);
+            if (m_infos.contains(id) || m_tries[id] >= 2 ||
+                std::find(m_wanted.begin(), m_wanted.end(), id) != m_wanted.end() ||
+                std::find(m_asking.begin(), m_asking.end(), id) != m_asking.end())
+                continue;
+            m_wanted.push_back(id);
+        }
+    }
+    void loadLevelsFinished(CCArray* levels, char const* key) override {
+        if (!owns(key)) return;
+        if (m_infos.size() > 200) m_infos.clear();
+        if (levels)
+            for (auto* level : CCArrayExt<GJGameLevel*>(levels))
+                if (level && level->m_levelID.value() > 0) m_infos[level->m_levelID.value()] = level;
+        done(false);
+    }
+    void loadLevelsFinished(CCArray* levels, char const* key, int) override { loadLevelsFinished(levels, key); }
+    void loadLevelsFailed(char const* key) override {
+        if (owns(key)) done(true);
+    }
+    void loadLevelsFailed(char const* key, int) override { loadLevelsFailed(key); }
+    void setupPageInfo(versus::compat::String, char const*) override {}
+    void update(float) override {
+        auto const now = Clock::now();
+        if (m_pending) {
+            if (now - m_askedAt > std::chrono::seconds(12)) done(true);
+            return;
+        }
+        if (m_wanted.empty() || now < m_retryAt) return;
+        // 한 번에 최대 10개(GD 검색 한 페이지).
+        std::string list;
+        std::vector<int> asking;
+        for (int id : m_wanted) {
+            if (asking.size() >= 10) break;
+            if (m_infos.contains(id)) continue;
+            list += (list.empty() ? "" : ",") + std::to_string(id);
+            asking.push_back(id);
+        }
+        if (asking.empty()) {
+            m_wanted.clear();
+            return;
+        }
+        m_search = GJSearchObject::create(SearchType::Type19, std::string(list + "&gameVersion=22"));
+        m_key = m_search->getKey();
+        // GD가 같은 검색을 이미 하고 있으면 1초 뒤 다시 본다.
+        if (versus::gdnet::active(m_key)) {
+            m_retryAt = now + std::chrono::seconds(1);
+            return;
+        }
+        for (int id : asking) {
+            ++m_tries[id];
+            std::erase(m_wanted, id);
+        }
+        m_asking = std::move(asking);
+        m_pending = true;
+        m_askedAt = now;
+        if (!versus::gdnet::search(m_search, this)) done(true);
+    }
+};
 }
 namespace versus {
 // 진행 단계별 화면 문구.
@@ -797,6 +952,13 @@ MapDownloadProgress mapDownloadProgress(int64_t id, bool ranked) {
 // 캐시된 레벨을 돌려준다. int 범위를 벗어난 ID는 nullptr.
 GJGameLevel* cachedLevel(int64_t id) {
     return id > 0 && id <= std::numeric_limits<int>::max() ? Cache::get().level(static_cast<int>(id)) : nullptr;
+}
+void prefetchMapInfo(std::vector<int64_t> const& levelIDs) {
+    InfoLookup::get().want(levelIDs);
+}
+GJGameLevel* mapInfoLevel(int64_t id) {
+    if (auto* level = cachedLevel(id)) return level;
+    return id > 0 && id <= std::numeric_limits<int>::max() ? InfoLookup::get().find(static_cast<int>(id)) : nullptr;
 }
 // 맵 플레이 시간(초). 레벨의 측정 길이가 길이 분류와 맞으면 그것을 쓰고,
 // 아니면 레벨 데이터를 풀어 속도 포탈로 추정한다. 3시간 초과나 불명은 음수. 결과는 캐시한다.
@@ -871,6 +1033,13 @@ void ensureMapCached(int64_t id, Done callback, AudioNeed need, bool prefetch, b
     }
     if (keepSaved) Cache::get().keep(static_cast<int>(id));
     Cache::get().add(static_cast<int>(id), std::move(callback), need, prefetch);
+}
+// 별·오브(진짜 맵): 대결 동안만 이 맵을 GD Saved에 둔다 / 대결 뒤 원래 없던 맵이면 다시 뺀다.
+void borrowSaved(int64_t id) {
+    if (id > 0 && id <= std::numeric_limits<int>::max()) Cache::get().borrow(static_cast<int>(id));
+}
+void giveBackSaved(int64_t id) {
+    if (id > 0 && id <= std::numeric_limits<int>::max()) Cache::get().giveBack(static_cast<int>(id));
 }
 // 레벨을 GD Saved에서 곧 뺄 예약.
 void dropFromSaved(int64_t id, GJGameLevel* level) {

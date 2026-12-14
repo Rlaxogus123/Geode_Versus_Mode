@@ -31,6 +31,9 @@ void input(GJBaseGameLayer* layer, bool down, int button, bool player1);
 void endAttempt(int percent, End end);
 void finishMatch();
 void abandonMatch();
+// 별·오브 방의 보류: 결과가 나왔는데 내 시도는 계속된다 - 이 시도를 지금 퍼센트까지 잘라 best로 올리고,
+// 시도 녹화는 라이브 관전용으로만 이어 간다(나중에 올리는 것 없음).
+void holdMatch(int percent);
 
 // 볼 리플레이를 가리키는 정보 (매치 ID, 플레이어 uid, 표시 이름).
 struct ReplayInfo {

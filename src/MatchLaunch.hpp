@@ -26,6 +26,10 @@ void snapshotBattleLevelStats(int levelID);
 void refreshBattleStartMode(PlayLayer* layer);
 // 저장해 둔 레벨 통계를 복원한다.
 void restoreBattleLevelStats();
+// 별·오브(진짜 맵) 대결의 관전자 모드(free play, 그 안의 라이브 관전 포함): 들어갈 때 맵 기록을 저장해 두고
+// (pauseRealRecords), 끝날 때 되돌린 뒤 잊는다(resumeRealRecords). 그 사이 GD 통계·보상·최고 % 변경은 battleSafeMode가 막는다.
+void pauseRealRecords(int levelID);
+void resumeRealRecords();
 }
 // 배틀 플레이가 GD 진행 기록에 반영되는 방식을 다루는 함수.
 namespace versus::progress {
@@ -35,6 +39,8 @@ void endCountedPlay(PlayLayer* layer);
 void discard(std::string const& why, bool onlyOpen = false);
 // 이 PlayLayer가 배틀용 복사본이 아니라 실제 맵으로 열렸는지.
 bool realMap(PlayLayer* layer);
-// 별/오브 보상 기능 사용 여부(현재 꺼져 있음).
-inline constexpr bool kStarsOrbsEnabled = false;
+// 별/오브 보상 기능(랭크: Cup Select의 체크박스, 방: 방장의 규칙 - 켤 때 안내창에서 "이해합니다"를 눌러야 켜짐).
+// 1.2.0부터 모두에게 켜져 있다. false로 바꾸면 체크박스·방 옵션이 사라지고 모든 대결이 다시 복사본(GD 기록에 영향
+// 없음)으로 돌아간다.
+inline constexpr bool kStarsOrbsEnabled = true;
 }

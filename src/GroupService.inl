@@ -53,6 +53,7 @@ GroupBattle parseGroupBattle(Json const& value, GroupBattle const* previous) {
     // 이전 스냅샷과 같은 전투이고 좌석 수가 같을 때만 상태를 승계한다.
     if (previous && previous->id == battle.id && previous->seats.size() == battle.seats.size()) {
         battle.statesFinal = previous->statesFinal;
+        battle.hold = previous->hold;  // (별·오브 방: 전투 응답에만 온다)
         if (battle.timeLimitMs <= 0) battle.timeLimitMs = previous->timeLimitMs;
         for (size_t i = 0; i < battle.seats.size(); ++i) {
             battle.seats[i].state = previous->seats[i].state;
@@ -83,6 +84,18 @@ void applyGroupRows(GroupBattle& battle, Json const& snapshot) {
     if (snapshot["first"].isArray())
         for (auto const& index : snapshot["first"].asArray().unwrap())
             battle.first.push_back(static_cast<int>(index.asInt().unwrapOr(-1)));
+    // 별·오브 방: 결과 뒤 각 좌석의 보류, uid -> [on, percent, at] (없으면 보류 없음).
+    battle.hold.clear();
+    if (snapshot["hold"].isObject())
+        for (auto const& entry : snapshot["hold"]) {
+            auto const uid = entry.getKey().value_or("");
+            if (uid.empty() || !entry.isArray() || entry.size() < 3) continue;
+            SeatHold hold;
+            hold.on = entry[0].asInt().unwrapOr(0) != 0;
+            hold.percent = static_cast<int>(std::clamp<int64_t>(entry[1].asInt().unwrapOr(0), 0, 100));
+            hold.at = entry[2].asInt().unwrapOr(0);
+            battle.hold[uid] = hold;
+        }
     if (!snapshot["p"].isArray()) return;
     auto const& rows = snapshot["p"].asArray().unwrap();
     for (size_t i = 0; i < rows.size() && i < battle.seats.size(); ++i) {
@@ -473,6 +486,44 @@ void reportGroupBattle(BattlePlayerState progress, Done callback) {
             });
 }
 
+// 별·오브 방: 결과 뒤 이 좌석의 보류(PUT groups/<id>/hold는 전투를 돌려준다).
+void reportGroupHold(bool on, int percent, Done callback) {
+    auto& s = state();
+    if (!s.group || !s.group->battle || s.group->battle->finishedAt <= 0 || !s.group->battle->rules.starsOrbs) {
+        callback(false, "No hold in this room.");
+        return;
+    }
+    if (s.writing || s.polling || s.authenticating || Service::get().busy()) {
+        callback(false, "Room update in progress.");
+        return;
+    }
+    auto body = Json::object();
+    body["battle"] = s.group->battle->id;
+    body["on"] = on;
+    body["percent"] = std::clamp(percent, 0, 100);
+    auto const epoch = s.epoch;
+    s.writing = true;
+    ++s.revision;
+    request("PUT", "groups/" + s.group->id + "/hold", std::move(body),
+            [epoch, callback = std::move(callback)](web::WebResponse response) mutable {
+                auto& s = state();
+                if (epoch != s.epoch) {
+                    callback(false, "Room session changed.");
+                    return;
+                }
+                s.writing = false;
+                s.pollTime = 0.f;
+                auto parsed = response.json();
+                if (!response.ok() || !parsed) {
+                    callback(false, networkError(response));
+                    return;
+                }
+                if (auto etag = response.header("ETag")) s.groupBattleEtag = *etag;
+                adoptGroupBattle(parsed.unwrap());
+                callback(true, {});
+            });
+}
+
 // Group 방의 매 프레임 처리. 상황별로 어떤 폴링을 할지 고른다.
 // 마지막 응답 후 60초가 지나면 연결이 끊긴 것으로 본다.
 void groupTick(float dt) {
@@ -514,13 +565,15 @@ void groupTick(float dt) {
                          !group.battle->seats[seat].state.forfeited;
     bool const loading = seat >= 0 && group.battle->finishedAt == 0 && group.battle->releasedAt == 0;
     bool const finalMissing = seat >= 0 && group.battle->finishedAt > 0 && !group.battle->statesFinal;
+    // 별·오브 방: 결과 뒤 아직 마지막 시도를 하는 좌석이 있으면 나머지는 그 보류를 1초마다 따라간다(모두 끝나거나 조용해질 때까지).
+    bool const holdOpen = seat >= 0 && group.battle->finishedAt > 0 && group.battle->holdActive(nowMs());
     // 플레이 중에는 5초마다 방 전체, 그 외에는 1초마다 전투 상태만 폴링한다 (보고 직후 900ms는 건너뜀).
     if (playing) {
         if (s.groupRoomTime >= kGroupRoomRefresh)
             pollGroup();
         else if (s.pollTime >= kGroupBattlePoll && Clock::now() - s.lastBattleReport >= std::chrono::milliseconds(900))
             pollGroupBattle();
-    } else if (finalMissing) {
+    } else if (finalMissing || holdOpen) {
         if (s.pollTime >= kGroupBattlePoll) pollGroupBattle();
     }
     // 관전 중이거나 포기한 좌석도 같은 방식으로 전투를 따라간다.
@@ -764,7 +817,7 @@ void Service::handOverGroup(std::string uid, Done callback) {
 }
 // 방 규칙 변경. 시도 횟수 1~99, 목표 % 1~100, 인원은 허용 범위로 보정하고 속도/모드/시간제 시간은 검증한다.
 void Service::configureGroup(int attempts, int maxPlayers, int speed, bool autoLives, int mode, bool practice,
-                             int targetPercent, GameRules const& time, Done callback) {
+                             int targetPercent, GameRules const& time, Done callback, std::optional<bool> starsOrbs) {
     if (!inGroup() || !isHost()) {
         callback(false, "Only the host can change the room.");
         return;
@@ -796,6 +849,7 @@ void Service::configureGroup(int attempts, int maxPlayers, int speed, bool autoL
     body["maxPlayers"] = std::clamp(maxPlayers, kGroupMinPlayers, kGroupMaxPlayers);
     body["speed"] = speed;
     body["autoLives"] = autoLives;
+    if (starsOrbs) body["starsOrbs"] = *starsOrbs;  // (별·오브 상자가 있는 창만 보낸다; 없으면 서버가 그대로 둔다)
     groupAction("settings", std::move(body), std::move(callback));
 }
 void Service::stopGroupStart(Done callback) {

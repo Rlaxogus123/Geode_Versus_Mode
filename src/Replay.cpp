@@ -336,9 +336,10 @@ void abandonMatch() {
     if (seeding().on(r.layer)) seeding().end();
 }
 
+namespace {
+void uploadBest(Recorder& r);
+}
 // 매치 종료. best 시도를 백그라운드 스레드에서 인코딩해 업로드한다.
-// 크기가 kMaxUploadChars를 넘으면 샘플 간격을 늘려 가며 다시 인코딩하고, 끝내 크면 업로드를 포기한다.
-// 업로드 호출은 메인 스레드로 넘겨 처리한다.
 void finishMatch() {
     auto& r = recorder();
     if (!r.enabled || r.finished) return;
@@ -349,6 +350,36 @@ void finishMatch() {
         r.haveBest = false;
         return;
     }
+    uploadBest(r);
+}
+// 별·오브 방의 보류: 결과가 나왔는데 이 플레이어의 시도는 계속된다. 매치의 기록은 여기서 끝난다(이 시도는 지금
+// 퍼센트까지 잘린 것으로 best 후보가 되고, best를 바로 올린다). 시도 녹화는 라이브 관전용으로만 이어진다(나중에 올리는 것 없음).
+void holdMatch(int percent) {
+    auto& r = recorder();
+    if (!r.enabled || r.finished) return;
+    if (r.attempt && r.upload && !r.current.samples.empty()) {
+        Recording cut = r.current;  // (사본: 원본은 라이브 관전용으로 계속 녹화된다)
+        cut.percent = std::clamp(percent, 0, 100);
+        cut.end = End::Cut;
+        cut.endStep = std::max<std::int32_t>(0, r.step);
+        cut.endTime = r.stepTime;
+        auto* play = PlayLayer::get();
+        cut.coins = play && static_cast<GJBaseGameLayer*>(play) == r.layer
+                        ? std::clamp(play->countCollectedUserCoins(), 0, 3)
+                        : -1;
+        if (!r.haveBest || cut.percent > r.best.percent) {
+            r.best = std::move(cut);
+            r.haveBest = true;
+        }
+    }
+    if (r.upload) uploadBest(r);
+    r.upload = false;  // 이제부터는 라이브 관전용 녹화만(finishMatch가 올리는 것 없음)
+    r.haveBest = false;
+}
+namespace {
+// best 시도를 인코딩해 올린다. 크기가 kMaxUploadChars를 넘으면 샘플 간격을 늘려 가며 다시 인코딩하고, 끝내 크면
+// 업로드를 포기한다. 업로드 호출은 메인 스레드로 넘겨 처리한다.
+void uploadBest(Recorder& r) {
     if (!r.haveBest || r.best.samples.empty()) {
         log::info("Versus replay: no recorded attempt for this match");
         return;
@@ -391,6 +422,7 @@ void finishMatch() {
             Service::get().uploadReplay(std::move(upload));
         });
     }).detach();
+}
 }
 
 namespace {

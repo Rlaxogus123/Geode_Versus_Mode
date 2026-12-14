@@ -360,6 +360,7 @@ GameRules parseRules(Json const& value) {
     result.speed = static_cast<int>(intAt(value, "speed", 100));
     if (!validRuleSpeed(result.speed)) result.speed = 100;
     result.autoLives = boolAt(value, "autoLives");
+    result.starsOrbs = boolAt(value, "starsOrbs");  // (없으면 꺼짐)
     result.timeType = intAt(value, "timeType") == 1 ? 1 : 0;
     result.timeSeconds = static_cast<int>(
         std::clamp<int64_t>(intAt(value, "timeSeconds", kTimeDefaultSeconds), kTimeMinSeconds, kTimeMaxSeconds));
@@ -367,7 +368,7 @@ GameRules parseRules(Json const& value) {
         static_cast<int>(std::clamp<int64_t>(intAt(value, "timePercent", kTimeDefaultPercent), 1, kTimePercentMax));
     return result;
 }
-// 기본값이 아닌 옵션(allowHacks, speed, autoLives)만 JSON에 넣는다. 시간제의 시간은 시간제이거나 기본값이 아닐 때.
+// 기본값이 아닌 옵션(allowHacks, speed, autoLives, starsOrbs)만 JSON에 넣는다. 시간제의 시간은 시간제이거나 기본값이 아닐 때.
 Json rulesJson(GameRules const& rules) {
     auto value = Json::object();
     value["mode"] = rules.mode;
@@ -378,6 +379,7 @@ Json rulesJson(GameRules const& rules) {
     if (rules.allowHacks) value["allowHacks"] = true;
     if (rules.speed != 100) value["speed"] = rules.speed;
     if (rules.autoLives) value["autoLives"] = true;
+    if (rules.starsOrbs) value["starsOrbs"] = true;  // (꺼져 있으면 보내지 않는다)
     if (rules.mode == 2 || rules.timeType != 0 || rules.timeSeconds != kTimeDefaultSeconds ||
         rules.timePercent != kTimeDefaultPercent) {
         value["timeType"] = rules.timeType;
@@ -385,6 +387,15 @@ Json rulesJson(GameRules const& rules) {
         value["timePercent"] = rules.timePercent;
     }
     return value;
+}
+// 별·오브 방: 한 좌석의 보류({on, percent, at}). 없으면 nullopt.
+std::optional<SeatHold> parseSeatHold(Json const& value) {
+    if (!value.isObject()) return std::nullopt;
+    SeatHold hold;
+    hold.on = boolAt(value, "on");
+    hold.percent = static_cast<int>(std::clamp<int64_t>(intAt(value, "percent"), 0, 100));
+    hold.at = intAt(value, "at");
+    return hold;
 }
 BattlePlayerState parseBattlePlayer(Json const& value) {
     BattlePlayerState result;
@@ -430,6 +441,10 @@ BattleInfo parseBattle(Json const& source) {
     battle.timeLimitMs = intAt(source, "timeLimitMs");
     battle.host = parseBattlePlayer(source["host"]);
     battle.guest = parseBattlePlayer(source["guest"]);
+    if (source["hold"].isObject()) {  // (별·오브 방만)
+        battle.hostHold = parseSeatHold(source["hold"]["host"]);
+        battle.guestHold = parseSeatHold(source["hold"]["guest"]);
+    }
     return battle;
 }
 // 전투 상태를 서버에 올릴 JSON으로 만든다. tps는 측정된 경우에만 포함한다.
@@ -4085,6 +4100,54 @@ void Service::queueForfeit(BattlePlayerState progress) {
     s.pendingForfeitMatch = s.room->battle->id;
     s.nextForfeitAttempt = Clock::now();
 }
+// 별·오브 방: 결과 뒤 이 좌석의 보류를 알린다(1:1은 방의 "hold" 동작, 그룹은 그룹의 hold). 서버는 규칙에 starsOrbs가
+// 있고 이 좌석이 보류 중일 때만 받고, 아니면 거절한다(랭크, 디버그 룸, 봇 대결은 서버에서 보류하지 않는다).
+void Service::reportHold(bool on, int percent, Done callback) {
+    if (inGroup()) {
+        reportGroupHold(on, percent, std::move(callback));
+        return;
+    }
+    auto& s = state();
+    if (s.botBattle || s.localRoom || !s.room || !s.room->battle || s.room->battle->finishedAt <= 0 ||
+        !s.room->rules.starsOrbs) {
+        callback(false, "No hold in this room.");
+        return;
+    }
+    if (s.writing || s.polling || s.authenticating || busy()) {
+        callback(false, "Room update in progress.");
+        return;
+    }
+    auto const epoch = s.epoch;
+    auto const match = s.room->battle->id;
+    bool const host = isHost();
+    s.writing = true;
+    mutateRoom(
+        s.room->id, epoch, "hold",
+        [match, host, on, percent](Json& body) -> std::string {
+            auto& battle = body["battle"];
+            if (!battle.isObject() || stringAt(battle, "id") != match) return "Match session changed.";
+            if (intAt(battle, "finishedAt") <= 0) return "Match is still active.";
+            char const* side = host ? "host" : "guest";
+            auto const& current = std::as_const(battle)["hold"][side];
+            if (!current.isObject() || !boolAt(current, "on")) return "Not holding.";
+            auto entry = Json::object();
+            entry["on"] = on;
+            entry["percent"] = std::clamp(percent, 0, 100);
+            entry["at"] = timestamp();
+            battle["hold"][side] = entry;
+            body[host ? "hostSeen" : "guestSeen"] = timestamp();
+            return {};
+        },
+        [epoch, callback = std::move(callback)](bool ok, std::string error) mutable {
+            if (epoch != state().epoch) {
+                callback(false, "Room session changed.");
+                return;
+            }
+            state().writing = false;
+            state().pollTime = 0.f;
+            callback(ok, std::move(error));
+        });
+}
 // 전투 진행도를 서버에 보고한다. 보내기 전에 값을 검증하고 단조 증가 값(시도 횟수, 최고 %,
 // 클리어, 코인, 포기, 일시정지 사용량)은 서버 값 아래로 내려가지 않게 보정한다.
 // 무결성 코드는 서버가 알던 값과 달라지거나 포기가 아닌데 설정되면 거부한다.
@@ -6844,6 +6907,7 @@ void Service::tick(float dt) {
     }
     // 양쪽이 모두 복귀했으면 전투를 취소해 대기실로 되돌린다.
     // 내 쪽만 복귀했고 종료 후 25초가 지나도록 상대가 복귀하지 않으면 (Ranked 제외) 같은 방식으로 정리한다.
+    // (별·오브 방에서 상대가 아직 마지막 시도를 하는 중(보류)이면 그 시도가 끝날 때까지 기다린다)
     if (!s.writing && !s.polling && !busy() && s.room->battle && s.room->battle->finishedAt > 0 &&
         s.room->battle->hostReturned && s.room->battle->guestReturned) {
         if (Clock::now() >= s.nextReturnCancel) {
@@ -6853,7 +6917,8 @@ void Service::tick(float dt) {
     } else if (!s.writing && !s.polling && !busy() && s.rankedMatch.empty() && !s.room->id.starts_with("ranked-") &&
                s.room->battle && s.room->battle->finishedAt > 0 && Clock::now() >= s.nextGhostReset &&
                (isHost() ? s.room->battle->hostReturned : s.room->battle->guestReturned) &&
-               serverNow() - s.room->battle->finishedAt >= 25'000) {
+               serverNow() - s.room->battle->finishedAt >= 25'000 &&
+               !holdFresh(isHost() ? s.room->battle->guestHold : s.room->battle->hostHold, serverNow())) {
         s.nextGhostReset = Clock::now() + std::chrono::seconds(3);
         cancelLaunch(s.room->battle->id, [](bool, std::string) {});
     }

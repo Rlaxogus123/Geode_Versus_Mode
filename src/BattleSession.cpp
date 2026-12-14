@@ -45,6 +45,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <optional>
 
 using namespace geode::prelude;
@@ -248,6 +249,42 @@ CCNodeRGBA* addSpectatorFrame(CCNode* parent, int z, char const* caption) {
                                         nullptr));
     return frame;
 }
+// 별·오브(진짜 맵) 대결의 관전자 모드: "여기서는 별·오브를 받을 수 없다"는 띠를 관전자 문구 위에 크게 붙인다
+// (관전자 모드에서 열심히 하다 대결이 끝나 억울하지 않게). 프레임과 같이 깜빡인다.
+void addNoStarsOrbsBanner(CCNode* frame) {
+    if (!frame || frame->getChildByID("spectator-no-stars-orbs"_spr)) return;
+    auto const window = CCDirector::sharedDirector()->getWinSize();
+    auto* banner = CCNodeRGBA::create();
+    banner->setID("spectator-no-stars-orbs"_spr);
+    banner->setCascadeOpacityEnabled(true);
+    auto* text = createCosmeticLabel("NO STARS & ORBS IN SPECTATOR MODE", "bigFont.fnt");
+    text->setColor(ccc3(255, 128, 96));
+    text->limitLabelWidth(window.width - 150.f, .42f, .2f);
+    float const textWidth = text->getScaledContentSize().width;
+    float const icons = 40.f, height = 24.f, width = textWidth + icons + 24.f;
+    auto* back = CCLayerColor::create(ccc4(66, 14, 10, 225), width, height);
+    back->ignoreAnchorPointForPosition(false);
+    back->setAnchorPoint({.5f, .5f});
+    banner->addChild(back);
+    float const left = -width / 2.f + 12.f;
+    auto icon = [&](char const* name, float x, float size) {
+        auto* sprite = CCSprite::createWithSpriteFrameName(name);
+        if (!sprite) return;
+        sprite->setScale(size / std::max(1.f, sprite->getContentSize().height));
+        sprite->setPosition({x, 0.f});
+        sprite->setColor(ccc3(150, 150, 150));
+        banner->addChild(sprite);
+    };
+    icon("GJ_starsIcon_001.png", left + 8.f, 14.f);
+    icon("currencyOrbIcon_001.png", left + 26.f, 15.f);
+    auto* slash = CCDrawNode::create();
+    slash->drawSegment({left - 2.f, -9.f}, {left + 36.f, 9.f}, 1.6f, ccc4f(1.f, .3f, .22f, 1.f));
+    banner->addChild(slash);
+    text->setPosition({left + icons + textWidth / 2.f, 0.f});
+    banner->addChild(text);
+    banner->setPosition({window.width / 2.f, 54.f});
+    frame->addChild(banner);
+}
 // 라이브 관전 중이면 관전용 문구와 경고를 보여 주고, 아니면 평소 문구로 되돌린다.
 void showLiveState(CCNode* frame, GJBaseGameLayer* layer, std::string const& normal) {
     if (!frame) return;
@@ -392,6 +429,28 @@ public:
     bool timed = false, buzzer = false, runPractice = false;
     int64_t timeDeadline = 0, tickSecond = -1;
     float practiceRestart = 0.f;
+    // 1.2.0 별·오브(진짜 맵)의 보류: 살아 있는 정식 시도 중에 결과가 오면(무승부·리롤 제외) 그 시도는 끝날 때까지 이어서
+    // 하고 결과 화면은 그 뒤에 뜬다. 끝 = 죽음, 클리어, 재시작, 맵 플레이 시간 + 10초, 나가기(확인 없이 바로). 그 시도는
+    // 대결에 아무것도 남기지 않는다: 서버 보고·시도 기록·리플레이는 결과 시점에서 끝난다(GD만 평소 플레이처럼 기록).
+    // 그동안 일시정지는 GD 평소대로(한도·5초 누르기 없음).
+    // 랭크: 대결 표시(카드·상태 문구)가 1초 동안 흐려진다. 서버는 보류를 모른다(상대는 자기 쪽에서 결과를 받는다).
+    // 방(1:1·그룹, 규칙 starsOrbs): 서버가 결과와 함께 보류할 좌석을 표시하고(BattleInfo / GroupBattle의 hold), 보류하는
+    // 쪽은 2초마다 퍼센트를(끝나면 끝났다고) 알리며, 나머지는 관전자 모드에서 기다린다(원하면 라이브로 본다). 모든 보류가
+    // 끝나거나 kHoldSilenceMs 동안 조용하거나 맵 플레이 시간을 넘기면 모두에게 결과. 내 보류가 먼저 끝나도 관전자 모드로
+    // 기다린다(holdOver). 진짜 맵이 아니면(별·오브 꺼짐) 아무것도 안 돈다.
+    // starsOrbs: 이 대결이 진짜 맵인지. attemptAlive: 지금 정식 시도가 아직 안 끝났는지(죽음·클리어·재시작이 끝낸다).
+    bool starsOrbs = false, attemptAlive = false, holdOn = false, holdDone = false, holdOver = false;
+    bool holdRanked = false;  // 랭크(흐려짐, 서버 보류 없음) / 방
+    BattleInfo holdInfo;      // 보류해 둔 결과
+    float holdElapsed = 0.f, holdCapSeconds = 0.f, holdFade = 1.f, holdReportTimer = 0.f, holdEndRetry = 0.f;
+    bool holdSending = false, holdEndWanted = false, holdEndSent = false;
+    int holdEndTries = 0;
+    int holdPercent = 0;
+    std::string holdWaitCaption;  // 방: 다른 좌석의 마지막 시도를 기다리는 동안의 상태 문구
+    std::string holdHow;          // 보류 중이던 시도가 끝난 방식(죽음, 클리어, 재시작, 시간 한도)
+    // 별·오브: 관전자 모드(free play)에서는 GD 기록을 멈췄다(맵 기록을 저장해 두고 끝날 때 되돌린다).
+    bool realPaused = false;
+    int64_t mapID = 0;
 
     inline static Session* instance = nullptr;
     static Session* peek() { return instance; }
@@ -441,8 +500,17 @@ public:
     GameRules localRules() const { return seatRules(rules, host, spectatorNow()); }
     GameRules otherRules() const { return seatRules(rules, !host, spectatorNow()); }
     std::string otherName() const { return host ? guestProfile.name : hostProfile.name; }
-    // 게임 진행과 입력을 막아야 하는 상태(종료, 퇴장, 관전, 실격).
-    bool blocked() const { return finished || leaving || (spectating && !freePlay) || !integrityReason.empty(); }
+    // 별·오브: 진짜 맵의 정식 시도가 살아 있다 - 지금 결과가 오면 보류된다. 그래서 그동안은 내 쪽 몰수(일시정지 한도,
+    // 안티치트)도 화면을 멈추지 않는다(서버가 판정하고, 결과가 오면 보류로 이어진다).
+    bool holdable() const { return starsOrbs && attemptAlive && !freePlay && !finished && !leaving; }
+    bool holdWanted(BattleInfo const& info) const { return holdable() && !info.draw && !info.rerolled; }
+    // 게임 진행과 입력을 막아야 하는 상태(종료, 퇴장, 관전, 실격). 보류 중인 시도는 계속되고, 그 시도가 끝난 뒤
+    // 결과가 뜨기 전 한 프레임은 막는다.
+    bool blocked() const {
+        if (holdOn) return false;
+        if (holdDone) return true;
+        return finished || leaving || (!holdable() && ((spectating && !freePlay) || !integrityReason.empty()));
+    }
     // 시간제에서 시간이 끝나기 전: 연습 전환, 재시작, 일시정지가 자유롭다(일시정지 한도도 없다).
     bool timeFree() const {
         return timed && !buzzer && active && !releasing && !finished && !leaving && !done() &&
@@ -459,6 +527,7 @@ public:
     // 지금 일시 정지가 허용되는지. 사망한 시도 사이에만 허용된다(free play는 자유). 시간제는 시간이 끝나기 전이면
     // 언제든, 마지막 판(버저비터)에는 안 된다.
     bool canPause(PlayLayer* layer) const {
+        if (holdOn) return !releasing && !finished && !leaving;  // 별·오브 보류 중: GD 평소 일시정지
         if (freePlay) return !releasing && !finished && !leaving;
         if (timed) return timeFree() && !layer->m_hasCompletedLevel;
         bool const dead = layer->m_playerDied || (layer->m_player1 && layer->m_player1->m_isDead) ||
@@ -668,6 +737,23 @@ public:
         practiceRestart = 0.f;
         buzzer = timed && local.lastRun > 0;  // (다시 붙은 세션: 서버가 이미 마지막 판을 알고 있다)
         timeDeadline = roomDeadline();
+        // 별·오브: MatchLaunch가 진짜 맵으로 열었으면 이 대결의 시도는 보류될 수 있다.
+        starsOrbs = versus::progress::realMap(layer);
+        attemptAlive = starsOrbs;
+        realPaused = false;
+        mapID = room->level.id;
+        holdOn = holdDone = holdOver = false;
+        holdRanked = Service::get().isRankedMatch();
+        holdInfo = {};
+        holdElapsed = holdCapSeconds = holdReportTimer = holdEndRetry = 0.f;
+        holdFade = 1.f;
+        holdSending = holdEndWanted = holdEndSent = false;
+        holdEndTries = 0;
+        holdPercent = 0;
+        holdWaitCaption.clear();
+        holdHow.clear();
+        if (starsOrbs)
+            log::info("Versus stars & orbs: battle {} on the real map - a result during an attempt is held", battleID);
         releasing = true;
         if (layer->m_isPracticeMode != rules.practice) layer->togglePracticeMode(rules.practice);
         releasing = false;
@@ -682,6 +768,7 @@ public:
     // 프레임마다 진행도를 갱신한다. 사망을 놓쳤으면 사망 처리하고,
     // 레이스 모드에서 목표 퍼센트에 도달하면 시도를 마치고 free play로 들어간다.
     void sampleState(PlayLayer* layer) {
+        if (holdOn || holdDone) return;  // (보류 중인 시도는 updateHold가 본다)
         if (!owns(layer) || releasing || blocked() || local.paused || !local.inAttempt) return;
         if (layer->m_isTestMode || layer->m_isPracticeMode != rules.practice) return;
         if ((layer->m_player1 && layer->m_player1->m_isDead) ||
@@ -715,8 +802,9 @@ public:
     }
     // 결과가 정해진 뒤 free play로 진입할 수 있는 상태인지.
     bool freePlayAllowed() const {
+        // (별·오브 방: 결과가 나왔고 다른 좌석의 마지막 시도를 기다리는 중 - holdOver - 도)
         return active && !finished && !leaving && !timedOut && integrityReason.empty() &&
-               spectatorPlay(localRules(), local, false);
+               (holdOver || spectatorPlay(localRules(), local, false));
     }
     // 실제 맵 진행 기록 집계를 끝낸다.
     void endCountedPlay() {
@@ -738,6 +826,12 @@ public:
         spectating = true;
         local.spectating = true;
         if (lockedAt == Clock::time_point{}) lockedAt = Clock::now();
+        // 별·오브: 관전자 모드의 플레이는 GD에 남기지 않는다 - 지금 맵 기록을 저장해 두고 관전자 모드가 끝날 때 되돌린다
+        // (그동안 GD 통계·보상·최고 %는 battleSafeMode가 막는다).
+        if (starsOrbs && !realPaused && mapID > 0 && mapID <= std::numeric_limits<int>::max()) {
+            versus::pauseRealRecords(static_cast<int>(mapID));
+            realPaused = true;
+        }
         showFreePlayFrame();
         if (auto owner = play.lock()) replay::endAttempt(percent(owner.data()), replay::End::Cut);
         replay::finishMatch();
@@ -747,6 +841,10 @@ public:
         if (!freePlay) return;
         freePlay = false;
         freePlayRestart = 0.f;
+        if (realPaused) {  // 별·오브: 관전자 모드 동안 GD가 맵에 쓴 것을 되돌리고 기록을 다시 켠다
+            versus::resumeRealRecords();
+            realPaused = false;
+        }
         if (auto frame = freePlayFrame.lock()) frame->removeFromParent();
         freePlayFrame = nullptr;
         if (auto button = spectateHUD.lock()) {
@@ -821,10 +919,12 @@ public:
         if (!root || freePlayFrame.lock()) return;
         auto owner = play.lock();
         bool const real = owner && versus::progress::realMap(owner.data());
-        freePlayCaption =
-            real ? "Your result is locked. Play freely - Stars & Orbs is on: GD records this play like normal play."
-                 : "Your result is locked. Play freely - practice mode works too, nothing here counts.";
+        freePlayCaption = real ? "Your result is locked. Play freely - nothing here counts in GD: no stars, no orbs."
+                               : "Your result is locked. Play freely - practice mode works too, nothing here counts.";
         rebind(freePlayFrame, addSpectatorFrame(root.data(), 50, freePlayCaption.c_str()));
+        // 별·오브: 관전자 모드에서는 별·오브를 받을 수 없다는 것을 크게 보여 준다(열심히 하다 대결이 끝나 억울하지 않게).
+        if (real)
+            if (auto frame = freePlayFrame.lock()) addNoStarsOrbsBanner(frame.data());
         showSpectateHUD(root.data());
     }
     static constexpr float kSpectateY = kSpectateButtonY, kSpectateScale = kSpectateButtonScale,
@@ -853,8 +953,23 @@ public:
         rebind(spectateHUD, holder);
         spectateShown = false;
     }
+    // 별·오브 방의 결과가 나왔는지(그 뒤의 관전 = 보류 중인 좌석).
+    bool afterResultHold() const {
+        if (holdRanked || !rules.starsOrbs || !sameBattle()) return false;
+        auto const& room = Service::get().room();
+        return room && room->battle && room->battle->finishedAt > 0;
+    }
     // 관전할 만한 플레이어가 남아 있는지(1v1은 상대, 그룹은 진행 중인 다른 좌석).
     bool someoneToWatch() const {
+        if (afterResultHold()) {  // 별·오브 방: 결과 뒤에는 아직 마지막 시도를 하는 좌석
+            auto const now = Service::get().serverNow();
+            if (!group) {
+                auto const& snapshot = *Service::get().room()->battle;
+                return holdFresh(host ? snapshot.guestHold : snapshot.hostHold, now);
+            }
+            auto const& room = Service::get().group();
+            return room && room->battle && room->battle->id == battleID && room->battle->holdActive(now, uid);
+        }
         if (!group) return !rules.practice && !other.forfeited && !terminal(other, otherRules());
         auto const& room = Service::get().group();
         if (!room || !room->battle || room->battle->id != battleID || room->battle->finishedAt > 0) return false;
@@ -955,7 +1070,11 @@ public:
             return;
         }
         bool active = false, over = false;
-        if (group) {
+        if (afterResultHold()) {
+            // 별·오브 방: 결과 뒤 보는 사람은 마지막 시도를 이어서 하는 중 - 그 보류가 켜져 있고 최근에 알렸으면 계속, 아니면 끝.
+            active = watchedHoldFresh(Service::get().serverNow());
+            over = !active;
+        } else if (group) {
             auto const& room = Service::get().group();
             GroupSeat const* seat = nullptr;
             if (room && room->battle && room->battle->id == battleID)
@@ -1064,6 +1183,13 @@ public:
     }
     // 사망 처리: 시도를 마감하고 서버에 보낼 사망 상태를 보관한다. 더 이상 시도할 수 없으면 free play로 들어간다.
     void death(PlayLayer* layer, char const* how = "death") {
+        if (owns(layer) && !releasing) {  // 별·오브: 정식 시도가 끝났다(보류 중이던 시도면 이제 결과)
+            if (holdOn) {
+                endHold(layer, how);
+                return;
+            }
+            attemptAlive = false;
+        }
         if (!owns(layer) || releasing || !local.inAttempt || blocked()) return;
         // 시간제의 연습 판은 0%로 끝난다(최고 %, 기록, 리플레이에 들어가지 않는다).
         bool const practiceRun = timed && (runPractice || layer->m_isPracticeMode);
@@ -1086,6 +1212,13 @@ public:
     }
     // 클리어 처리: 퍼센트 100과 유저 코인을 기록하고 free play로 들어가 3초 뒤 다시 시작한다.
     void clear(PlayLayer* layer) {
+        if (owns(layer) && !releasing) {  // 별·오브
+            if (holdOn) {
+                endHold(layer, "clear");
+                return;
+            }
+            attemptAlive = false;
+        }
         if (owns(layer) && freePlay) {
             if (!replay::liveWatching(layer)) freePlayRestart = 3.f;
             return;
@@ -1121,6 +1254,12 @@ public:
     // 리셋 전: free play는 허용, 종료 상태면 막고, 진행 중인 시도는 사망으로 처리한 뒤 다음 시도를 준비한다.
     bool resetBefore(PlayLayer* layer) {
         if (!owns(layer) || releasing) return true;
+        if (holdOn) {  // 별·오브: 재시작은 보류 중인 시도를 끝낸다(다시 시작하지 않고 결과로)
+            endHold(layer, "restart");
+            return false;
+        }
+        if (holdDone) return false;
+        attemptAlive = false;  // (다음 시도: resetAfter)
         if (freePlay) return true;
         if (blocked() || done()) return false;
         if (timed && buzzer && local.inAttempt) return false;  // 시간제의 마지막 판은 다시 시작할 수 없다
@@ -1151,11 +1290,13 @@ public:
         reportTimer = 0.f;
         runStarted = Clock::now();
         runSimulated = 0.f;
+        attemptAlive = starsOrbs && !runPractice;  // (시간제의 연습 판은 보류하지 않는다 - GD도 아무것도 주지 않는다)
         if (!runPractice) replay::beginAttempt(layer, local.runNumber);
     }
     // 일시 정지 상태 변화를 기록하고 서버에 알린다. 예산을 다 쓰면 포기 처리한다.
     void pause(PlayLayer* layer, bool value) {
         if (!owns(layer) || finished || freePlay || local.paused == value) return;
+        if (holdOn || holdDone) return;  // 별·오브 보류 중: GD 평소 일시정지(보고 없음)
         auto now = Service::get().serverNow();
         ++local.pauseSeq;
         local.pauseChangedAt = now;
@@ -1164,7 +1305,9 @@ public:
             local.pausedAt = now;
         } else
             consumePause(local, now);
-        if (!timed && pauseRemaining(local, now) == 0) {
+        // 별·오브: 일시정지 한도를 넘겨도 살아 있는 시도는 끝내지 않는다 - 서버가 패배로 판정하고(pause_lost),
+        // 결과가 오면 그 시도는 보류로 이어진다.
+        if (!timed && pauseRemaining(local, now) == 0 && !holdable()) {
             forfeit(false);
             return;
         }
@@ -1182,6 +1325,7 @@ public:
             if (!timer) {
                 auto size = CCDirector::sharedDirector()->getWinSize();
                 auto* icon = CCSprite::createWithSpriteFrameName("GJ_timeIcon_001.png");
+                icon->setID("versus-pause-clock-icon"_spr);
                 icon->setScale(17.f / icon->getContentSize().height);
                 icon->setPosition({size.width - 123.f, size.height - 23.f});
                 pause->addChild(icon, 100);
@@ -1369,6 +1513,7 @@ public:
     // 내 진행 상태를 서버에 보고한다. 죽은 직후의 사망 상태를 먼저(최대 2번) 보내고,
     // 성공/실패에 따라 재전송과 오류 표시를 결정하며 측정한 TPS도 함께 보낸다.
     void report(bool force = false) {
+        if (holdOn || holdDone || holdOver) return;  // 별·오브: 결과가 나왔다 - 그 뒤의 플레이는 아무것도 보고하지 않는다
         if (auto layer = play.lock(); layer && integrity::framePending(layer.data())) return;
         if (!active || finished || !sameBattle() || reporting || (!dirty && !force)) return;
         if (!Service::get().battleReportAvailable()) return;
@@ -1460,6 +1605,12 @@ public:
     // 안티치트로 실격 처리: 결과가 이미 확정된 뒤의 늦은 감지는 무시하고,
     // 그 외에는 이유와 코드를 기록해 강제로 패배(포기) 처리한다.
     void disqualify(PlayLayer* layer, std::string const& reason, std::string const& code, std::string const& features) {
+        // 별·오브: 결과 뒤 보류 중인 시도에서 잡힌 치트 - 대결에는 늦었지만 이 대결의 남은 클리어·최고 %는 GD에 남기지 않는다.
+        if (owns(layer) && holdOn && Service::get().antiCheatEnforced() && integrity::externalCode(code) &&
+            integrity::validFeatureDetails(code, features)) {
+            versus::progress::discard(reason);
+            return;
+        }
         if (!owns(layer) || !Service::get().antiCheatEnforced() || finished || leaving || !sameBattle() ||
             Service::get().room()->battle->finishedAt > 0 || !integrityReason.empty())
             return;
@@ -1481,7 +1632,7 @@ public:
                   local.runNumber);
         forfeit(false);
         timedOut = false;
-        FMODAudioEngine::sharedEngine()->pauseAllMusic(true);
+        if (!holdable()) FMODAudioEngine::sharedEngine()->pauseAllMusic(true);  // (별·오브: 그 시도는 계속된다)
         label(status, "Cheat detected - forced defeat. Waiting for match sync...");
     }
     // 나가기 요청 처리. 종료 후면 복귀, 상황에 따라 확인 창(그룹 free play, 서버 연결 불가, 관전 좌석 등)을 띄우고
@@ -1490,6 +1641,17 @@ public:
         if (!owns(layer) || forcingQuit) return false;
         if (finished) {
             if (confirmationVisible) exitAfterResult();
+            return true;
+        }
+        if (holdOn || holdDone || holdOver) {
+            // 별·오브: 결과가 이미 나왔다 - 보류 중인 시도나 남의 마지막 시도를 기다리는 중에 나가면 확인도 몰수도 없이 바로
+            // 나간다(랭크 화면 / 방이 그 결과를 보여 준다). 방이면 보류의 끝을 알리고 결과 확인도 남긴다.
+            log::info("Versus stars & orbs: left {} - straight out",
+                      holdOver ? std::string("while waiting for the result") : fmt::format("the held run at {}%", holdPercent));
+            if (holdEndWanted && !holdEndSent) sendHold(false, holdPercent);
+            holdOn = holdDone = false;
+            Service::get().acknowledgeResult([](bool, std::string) {});
+            quitMap();
             return true;
         }
         if (quitDialog || leaving) return true;
@@ -2055,6 +2217,198 @@ public:
         audio::startResultMusic();
         progress->runAction(CCFadeIn::create(.42f));
     }
+    // ---------------------------------------------------------------- 별·오브의 보류(1.2.0)
+    // 보류가 가장 길게 가는 시간: 맵의 플레이 시간 + 10초(모르면 길이 등급으로).
+    float holdCapFor() const {
+        auto const& room = Service::get().room();
+        double seconds = mapPlaySeconds(room ? room->level.id : 0);
+        if (seconds <= 0.) {
+            static constexpr float bounds[] = {10.f, 30.f, 60.f, 120.f, 600.f};
+            int const length = room ? room->level.length : -1;
+            seconds = length >= 0 && length <= 4 ? bounds[length] : 600.f;
+        }
+        return static_cast<float>(std::clamp(seconds, 10., 3. * 3600.)) + 10.f;
+    }
+    // 살아 있는 시도 중에 결과가 왔다: 결과를 보류한다. 대결 기록은 여기서 끝난다 - 이 시도는 여기까지(시도 기록은
+    // 서버 최고 기록을 넘지 않게, 리플레이는 잘라서 지금 올림), 서버에는 이 자리의 플레이를 더 알리지 않는다(방은 보류
+    // 퍼센트만 - sendHold).
+    void enterHold(PlayLayer* owner, BattleInfo const& info) {
+        holdOn = true;
+        holdDone = false;
+        holdInfo = info;
+        holdElapsed = holdReportTimer = holdEndRetry = 0.f;
+        holdFade = 1.f;
+        holdSending = holdEndSent = false;
+        holdEndWanted = !holdRanked;
+        holdCapSeconds = holdCapFor();
+        holdPercent = percent(owner);
+        auto const& final = host ? info.host : info.guest;
+        runBest = std::min(std::max(runBest, holdPercent), final.bestPercent);
+        saveAttempt();
+        if (holdRanked) {
+            replay::endAttempt(holdPercent, replay::End::Cut);
+            replay::finishMatch();
+            replay::liveStop();
+        } else
+            replay::holdMatch(holdPercent);  // (방: 잘라서 지금 올리고, 녹화는 기다리는 사람들의 라이브 관전용으로 이어 간다)
+        pendingDeath.reset();
+        dirty = false;
+        Service::get().wantBattleReport(false);
+        hideLinkWarning();
+        if (holdImage.lock() || holdNode.lock()) endHoldVisual();  // (길게 눌러 일시정지: 끝)
+        escapeHeld = holdGranted = holdConsumed = false;
+        holdTime = holdShown = holdHint = 0.f;
+        label(status, "");
+        log::info("Versus stars & orbs: result held - run {} plays on from {}% (cap {:.0f} s, {})", local.runNumber,
+                  holdPercent, holdCapSeconds, holdRanked ? "ranked: the display fades" : "room: the others wait");
+    }
+    // 방: 이 좌석의 보류를 서버에 알린다(퍼센트; on=false = 그 시도가 끝났다).
+    void sendHold(bool on, int value) {
+        if (holdRanked || holdSending || !sameBattle()) return;
+        holdSending = true;
+        holdReportTimer = 2.f;
+        auto const epoch = generation;
+        Service::get().reportHold(on, value, [this, epoch, on](bool ok, std::string detail) {
+            if (epoch != generation) return;
+            holdSending = false;
+            if (!on) {
+                holdEndSent = ok;
+                holdEndRetry = 1.f;
+            }
+            if (!ok && detail != "Room update in progress.") {
+                log::info("Versus stars & orbs: hold report ({}) refused: {}", on ? "on" : "off", detail);
+                if (detail == "No hold in this room." || detail == "Not holding.") holdEndWanted = false;  // (끝낼 것 없음)
+            }
+        });
+    }
+    // 대결 표시(카드, 상태 문구)를 holdFade(1 -> 0)만큼 흐리게 한다. 0이면 HUD를 숨긴다.
+    void applyHoldFade() {
+        float const f = std::clamp(holdFade, 0.f, 1.f);
+        if (auto cards = playerHUD.lock())
+            cards->setCardOpacity(static_cast<GLubyte>(battleCardAlpha(true) * f),
+                                  static_cast<GLubyte>(battleCardAlpha(false) * f));
+        if (auto cards = groupHUD.lock())
+            cards->setCardOpacity(static_cast<GLubyte>(battleCardAlpha(true) * f),
+                                  static_cast<GLubyte>(battleCardAlpha(false) * f));
+        if (auto text = status.lock()) text->setOpacity(static_cast<GLubyte>(battleTextAlpha() * f));
+        if (auto root = hud.lock()) root->setVisible(f > 0.f);
+    }
+    // 일시정지 메뉴에 남은 한도 시계를 숨긴다(보류 중 일시정지에는 한도가 없다).
+    void hidePauseClock(PlayLayer* owner) {
+        auto* parent = owner->getParent();
+        if (!parent) return;
+        for (auto* child : CCArrayExt<CCNode*>(parent->getChildren()))
+            if (auto* menu = typeinfo_cast<PauseLayer*>(child))
+                for (auto* node :
+                     {menu->getChildByID("versus-pause-clock"_spr), menu->getChildByID("versus-pause-clock-icon"_spr)})
+                    if (node) node->setVisible(false);
+    }
+    // 보류 중이던 시도가 끝났다(죽음, 클리어, 재시작, 시간 한도). 결과는 다음 프레임(finishHold).
+    void endHold(PlayLayer* layer, char const* how) {
+        if (!holdOn) return;
+        holdOn = false;
+        holdDone = true;
+        holdHow = how;
+        holdPercent = percent(layer);
+        attemptAlive = false;
+        log::info("Versus stars & orbs: the held run ended ({}) at {}%", how, holdPercent);
+    }
+    // 보류 중이던 시도가 끝난 다음 프레임: 랭크는 결과, 방은 아직 마지막 시도를 하는 좌석이 있으면 관전자 모드로 기다린다.
+    void finishHold(PlayLayer* owner, int64_t now) {
+        holdDone = false;
+        holdOver = true;
+        if (holdEndWanted && !holdEndSent) sendHold(false, holdPercent);
+        if (!holdRanked) replay::endAttempt(holdPercent, replay::End::Cut);  // (라이브 관전용 시도의 끝, 올리는 것 없음)
+        if (!holdRanked && holdWaiting(now)) {
+            enterFreePlay();
+            if (owner->m_hasCompletedLevel)
+                freePlayRestart = 3.f;  // (클리어로 끝났으면 클리어처럼 처음부터 다시)
+            else if (holdHow == "restart")
+                owner->resetLevelFromStart();  // (재시작으로 끝냈으면 관전자 모드에서 바로 처음부터)
+            return;
+        }
+        endVisual(holdInfo);
+    }
+    // 방: 다른 좌석이 아직 마지막 시도를 하는 중이다(보류가 켜져 있고 kHoldSilenceMs 안에 알렸고, 결과가 맵 플레이
+    // 시간보다 오래되지 않았다) - 기다린다. 상태 문구에 그 사람(들)을 적는다.
+    bool holdWaiting(int64_t now) {
+        holdWaitCaption.clear();
+        if (holdRanked || !rules.starsOrbs || !sameBattle()) return false;
+        auto const& room = Service::get().room();
+        if (!room || !room->battle) return false;
+        auto const& snapshot = *room->battle;
+        if (snapshot.finishedAt <= 0 || now - snapshot.finishedAt >= static_cast<int64_t>(holdCapFor() * 1000.f))
+            return false;
+        std::vector<std::string> names;
+        if (group) {
+            auto const& groupRoom = Service::get().group();
+            if (groupRoom && groupRoom->battle && groupRoom->battle->id == battleID)
+                for (auto const& [who, entry] : groupRoom->battle->hold) {
+                    if (who == uid || !holdFresh(entry, now)) continue;
+                    int const index = groupRoom->battle->seatOf(who);
+                    names.push_back(index >= 0 ? groupRoom->battle->seats[index].profile.name : std::string("a player"));
+                }
+        } else if (holdFresh(host ? snapshot.guestHold : snapshot.hostHold, now))
+            names.push_back(otherName());
+        if (names.empty()) return false;
+        holdWaitCaption = names.size() == 1 ? fmt::format("Waiting for {}'s last attempt...", names.front())
+                                            : fmt::format("Waiting for {} players' last attempts...", names.size());
+        return true;
+    }
+    // 방: 내가 보는 좌석이 보류 중(마지막 시도를 이어서 하는 중)이고 최근에 그렇다고 알렸는지 - 라이브 관전이 따라간다.
+    bool watchedHoldFresh(int64_t now) const {
+        if (!afterResultHold()) return false;
+        if (group) {
+            auto const& groupRoom = Service::get().group();
+            if (!groupRoom || !groupRoom->battle || groupRoom->battle->id != battleID) return false;
+            auto const found = groupRoom->battle->hold.find(watchUid);
+            return found != groupRoom->battle->hold.end() && holdFresh(found->second, now);
+        }
+        auto const& snapshot = *Service::get().room()->battle;
+        return holdFresh(host ? snapshot.guestHold : snapshot.hostHold, now);
+    }
+    // 방: 서버가 결과와 함께 나를 보류로 표시했는지(이 게임이 보류하지 않으면 바로 끝났다고 알린다).
+    bool serverHoldsMe(int64_t now) const {
+        if (holdRanked || !rules.starsOrbs || !sameBattle()) return false;
+        if (group) {
+            auto const& groupRoom = Service::get().group();
+            if (!groupRoom || !groupRoom->battle || groupRoom->battle->id != battleID) return false;
+            auto const found = groupRoom->battle->hold.find(uid);
+            return found != groupRoom->battle->hold.end() && holdFresh(found->second, now);
+        }
+        auto const& room = Service::get().room();
+        return room && room->battle && holdFresh(host ? room->battle->hostHold : room->battle->guestHold, now);
+    }
+    // 보류 중 매 프레임: 시도는 계속되고, 랭크는 대결 표시가 1초 동안 흐려지며(방은 그대로), 방은 보류를 알리고
+    // 기다리는 사람이 보면 라이브로 보내며, 시간 한도가 지나면 끝낸다.
+    void updateHold(PlayLayer* owner, float dt) {
+        holdElapsed += dt;
+        if (holdRanked && holdFade > 0.f) {
+            holdFade = std::max(0.f, holdFade - dt);
+            applyHoldFade();
+        }
+        if (holdImage.lock() || holdNode.lock()) {
+            endHoldVisual();
+            escapeHeld = false;
+            holdTime = holdShown = holdHint = 0.f;
+        }
+        hidePauseClock(owner);
+        updateCursor(owner, dt);
+        trackLevelTime(owner);
+        Service::get().wantBattleReport(false);
+        if (!owner->m_isPaused) holdPercent = percent(owner);
+        if (!holdRanked) {
+            local.currentPercent = holdPercent;  // (내 카드 표시만: 보고하지 않는다)
+            replay::liveStream(Service::get().liveWatched() ? LiveTarget{roomID, battleID, group, {}} : LiveTarget{});
+            holdReportTimer -= dt;
+            if (holdReportTimer <= 0.f && !holdSending) sendHold(true, holdPercent);
+        }
+        if (playerDead(owner)) {
+            endHold(owner, "death seen by the frame check");
+            return;
+        }
+        if (holdElapsed >= holdCapSeconds) endHold(owner, "the map's play length");
+    }
     // 결과 화면이 시작된 뒤 지난 시간(초).
     float resultElapsed() const { return std::chrono::duration<float>(Clock::now() - resultBegan).count(); }
     // 결과 연출 진행: 퍼센트가 올라가는 애니메이션 -> 승자 발표 -> 처형 연출 -> 확인 팝업과 자동 복귀 카운트다운.
@@ -2357,6 +2711,14 @@ public:
                 escapeHeld = false;
                 holdTime = holdShown = holdHint = 0.f;
             }
+            // 별·오브 방: 아직 못 알린 보류의 끝(다른 사람들이 바로 기다림을 멈추게; 어차피 kHoldSilenceMs 뒤면 끝난다)
+            if (holdEndWanted && !holdEndSent && !holdSending && holdEndTries < 5) {
+                holdEndRetry -= dt;
+                if (holdEndRetry <= 0.f) {
+                    ++holdEndTries;
+                    sendHold(false, holdPercent);
+                }
+            }
             auto elapsed = resultElapsed();
             float const exitTime = rerolledExit     ? .9f
                                    : !resultVisible ? 3.f
@@ -2371,6 +2733,17 @@ public:
         }
         // 방의 배틀이 사라졌으면 결과 없이 끝난 것으로 보고 방으로 돌아간다.
         if (!sameBattle()) {
+            // 별·오브: 결과는 이미 받아 두었다(holdInfo) - 보류 중인 마지막 시도는 배틀이 사라져도(상대가 나가 방이 정리됨
+            // 등) 끝까지 이어 가고, 끝나면 그 결과를 보여 준다. (알릴 보류는 더 없다)
+            if ((holdOn || holdDone) && !finished && !leaving) {
+                holdEndWanted = false;
+                if (holdOn)
+                    updateHold(owner.data(), dt);
+                else
+                    finishHold(owner.data(), Service::get().serverNow());
+                return;
+            }
+            holdOn = holdDone = false;
             if (!finished && !leaving) {
                 endCountedPlay();
                 replay::liveStop();
@@ -2400,15 +2773,39 @@ public:
                 return;
             }
         }
-        // 서버가 배틀 종료를 알리면 결과 연출을 시작한다(라이브 관전 중이면 최대 6초 보류).
-        if (snapshot.finishedAt && !finished && !leaving) {
+        auto now = Service::get().serverNow();
+        // 별·오브: 보류 중이던 시도가 끝났으면 이제 보류해 둔 결과를(방은 남의 마지막 시도를 기다리는 것을) 보여 준다.
+        if (holdDone && !finished && !leaving) finishHold(owner.data(), now);
+        // 서버가 배틀 종료를 알리면 결과 연출을 시작한다(라이브 관전 중이면 최대 6초 보류). 별·오브 대결에서 살아 있는
+        // 시도 중이면 그 시도가 끝날 때까지 결과를 보류하고, 방에서는 다른 좌석의 마지막 시도가 끝날 때까지 기다린다.
+        if (snapshot.finishedAt && !finished && !leaving && !holdOn) {
             bool const watchingClear = replay::liveWatching(owner.data()) && other.cleared && replay::livePlaying();
-            if ((replay::liveHolding() || watchingClear) && resultHold < 6.f)
-                resultHold += dt;
-            else
-                endVisual(snapshot);
+            if (holdWanted(snapshot))
+                enterHold(owner.data(), snapshot);
+            else {
+                // 서버는 나를 보류로 봤는데 이 게임은 보류하지 않는다(진짜 맵이 아니었다 등): 바로 끝났다고 알린다.
+                if (!holdOver && !holdEndWanted && serverHoldsMe(now)) {
+                    holdEndWanted = true;
+                    holdPercent = local.currentPercent;
+                    sendHold(false, holdPercent);
+                }
+                if (holdWaiting(now)) {
+                    // 방: 다른 좌석이 아직 마지막 시도를 한다 - 결과는 그 뒤, 그동안 나는 관전자 모드(원하면 그 사람을 본다).
+                    if (!holdOver) {
+                        holdOver = true;
+                        holdInfo = snapshot;
+                        log::info("Versus stars & orbs: the result is in - {}", holdWaitCaption);
+                    }
+                    if (!freePlay) enterFreePlay();
+                } else if ((replay::liveHolding() || watchingClear) && resultHold < 6.f)
+                    resultHold += dt;
+                else
+                    endVisual(snapshot);
+            }
         }
-        if (group && snapshot.host.forfeited && !finished && !leaving) {
+        if (holdOn && !finished && !leaving)
+            updateHold(owner.data(), dt);
+        else if (group && snapshot.host.forfeited && !finished && !leaving) {
             leaving = true;
             resultBegan = Clock::now();
             exitFreePlay();
@@ -2419,8 +2816,7 @@ public:
             return;
         }
         // 진행 중 처리: free play 전환, 실시간 스트림/관전, 일시 정지 감지와 시간 소진 확인, 워치독.
-        auto now = Service::get().serverNow();
-        if (!finished && !leaving) {
+        if (!finished && !leaving && !holdOn) {
             if (freePlay != freePlayAllowed()) {
                 if (freePlay) {
                     exitFreePlay();
@@ -2449,6 +2845,7 @@ public:
                 reportTimer = 0.f;
                 if (timed && practicingNow && !freePlay && local.inAttempt && !runPractice) {
                     runPractice = true;
+                    attemptAlive = false;  // (별·오브: 연습으로 바뀐 판은 보류하지 않는다)
                     replay::endAttempt(local.currentPercent, replay::End::Cut);
                     saveAttempt();
                     local.currentPercent = 0;
@@ -2469,7 +2866,8 @@ public:
             if (!measuring && local.paused != actuallyPaused) pause(owner.data(), actuallyPaused);
             sampleState(owner.data());
             updatePauseClock(owner.data(), now);
-            if (!timed && !local.forfeited && !freePlay && pauseRemaining(local, now) == 0) forfeit(false);
+            if (!timed && !local.forfeited && !freePlay && pauseRemaining(local, now) == 0 && !holdable())
+                forfeit(false);  // (별·오브: pause 참고)
             if (!timed && pauseRemaining(other, now) == 0) dirty = true;
             if (!finished && !leaving) watchdog(owner.data(), dt);
             if (!finished && !leaving) updatePauseHold(owner.data(), dt);
@@ -2481,7 +2879,8 @@ public:
             dirty = true;
         }
         reportTimer -= dt;
-        bool const due = !finished && !leaving && !reporting && dirty && reportTimer <= 0.f && sameBattle();
+        bool const due = !finished && !leaving && !reporting && dirty && reportTimer <= 0.f && sameBattle() &&
+                         !holdOn && !holdDone && !holdOver;
         Service::get().wantBattleReport(due);
         if (progressReportDue(reportTimer, reporting, dirty, Service::get().battleReportAvailable())) {
             report();
@@ -2510,7 +2909,11 @@ public:
                                     text(host ? guestProfile.uid : hostProfile.uid));
                 }
             }
-            if (!finished && !leaving && group)
+            if (holdOn || holdDone) {
+                // 별·오브 보류 중: 상태 문구는 그대로 둔다(랭크는 흐려져 있다)
+            } else if (!finished && !leaving && holdOver && !holdWaitCaption.empty())
+                label(status, holdWaitCaption);  // (방: 다른 좌석의 마지막 시도를 기다리는 중)
+            else if (!finished && !leaving && group)
                 label(status, !integrityReason.empty() ? "Cheat detected - forced defeat. Waiting for match sync..."
                               : reportFailures >= 3    ? "Retrying match sync... " + reportError
                               : timedOut               ? "Pause limit reached."
@@ -2529,7 +2932,7 @@ public:
                               : spectating && timed ? "Waiting for your opponent's last attempt..."
                               : syncBehind()        ? "Syncing with the server..."
                                                     : "");
-            updateLinkWarning(snapshot);
+            if (!holdOn) updateLinkWarning(snapshot);  // (보류 중: 결과가 이미 나왔다 - 끊겨도 잃을 것이 없다)
             if (auto frame = freePlayFrame.lock()) showLiveState(frame.data(), owner.data(), freePlayCaption);
         }
     }
@@ -2583,7 +2986,13 @@ bool canSpectate() {
 }
 bool groupSpectatorPause(GJBaseGameLayer* layer) {
     auto* s = Session::peek();
-    return s && s->owns(layer) && s->group && !s->finished && !s->leaving && resultLocked(s->local, s->rules);
+    // (별·오브 방: 결과가 나온 뒤 남의 마지막 시도를 기다리는 관전자 모드도)
+    return s && s->owns(layer) && s->group && !s->finished && !s->leaving &&
+           (s->holdOver || resultLocked(s->local, s->rules));
+}
+bool spectatorMode(GJBaseGameLayer* layer) {
+    auto* s = Session::peek();
+    return s && s->owns(layer) && s->freePlay;
 }
 void resetAudioSpeed() {
     setAudioSpeed(1.f);

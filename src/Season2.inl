@@ -955,6 +955,9 @@ class Season2Layer final : public SceneLayer {
         CCLabelBMFont* rank = nullptr;
     };
     std::array<Card, 2> m_cards;
+    // 1.2.0 별·오브(랭크): 제목과 두 컵 카드 사이 가운데의 상자(켤 때 안내창에서 "이해합니다", 끌 때는 바로).
+    CCMenuItemSpriteExtra* m_starsOrbs = nullptr;
+    float m_starsOrbsWidth = 0.f;  // 두 왕관 사이에 들어가는 폭
     bool m_loaded = false;
     float m_refresh = 0.f;
     CCLabelBMFont* m_downloads = nullptr;
@@ -1065,10 +1068,21 @@ class Season2Layer final : public SceneLayer {
             card.bans->setVisible(Service::get().isAdmin());
         }
         auto* tools = menu(this);
+        // 별·오브 상자: 카드 위 가운데(두 왕관 사이, 제목 아래) - 랭크 매치를 고르기 전에 잘 보이는 자리.
+        if (::versus::progress::kStarsOrbsEnabled) {
+            float const crownGap = gap + cardW - kCrownWidth;  // (두 왕관 사이의 빈 폭)
+            m_starsOrbsWidth = std::max(110.f, std::min(230.f, crownGap - 10.f));
+            m_starsOrbs = CCMenuItemSpriteExtra::create(starsOrbsSprite(rankedStarsOrbsOn(), m_starsOrbsWidth), this,
+                                                        menu_selector(Season2Layer::onStarsOrbs));
+            m_starsOrbs->setID("season2-stars-orbs"_spr);
+            m_starsOrbs->setPosition({w / 2.f, std::min(h - 52.f, bottom + cardH + 24.f)});
+            tools->addChild(m_starsOrbs);
+        }
         auto* testSprite = ButtonSprite::create("RESULT TEST", "goldFont.fnt", "GJ_button_05.png");
         testSprite->setScale(.5f);
         auto* test = CCMenuItemSpriteExtra::create(testSprite, this, menu_selector(Season2Layer::onResultTest));
-        test->setPosition({w / 2.f, (bottom + cardH + space) / 2.f});
+        // (디버그 전용: 가운데 위는 별·오브 상자 자리라 왼쪽 위로)
+        test->setPosition({70.f, h - 62.f});
         test->setID("season2-result-test"_spr);
         test->setVisible(debug::active());
         tools->addChild(test);
@@ -1135,6 +1149,59 @@ class Season2Layer final : public SceneLayer {
                                                      : ccc3(255, 214, 120));
         m_retry->setVisible(state.retry);
         m_retry->setEnabled(state.retry && !m_transitioning);
+    }
+    // 랭크에서 별·오브를 받는지(기능 빌드 플래그 + 플레이어 설정).
+    static bool rankedStarsOrbsOn() {
+        return ::versus::progress::kStarsOrbsEnabled && Mod::get()->getSavedValue<bool>("ranked-rewards", false);
+    }
+    // 별·오브 상자 모양: 판 위에 체크 + GD 별·오브 아이콘 + STARS & ORBS(켜짐: 금빛 판과 금색 글자, 꺼짐: 검은 판).
+    static CCSprite* starsOrbsSprite(bool on, float width) {
+        float const height = 28.f;
+        auto* sprite = CCSprite::create();
+        sprite->setContentSize({width, height});
+        auto* back = NineSlice::create("square02b_001.png");
+        back->setContentSize({width, height});
+        back->setPosition({width / 2.f, height / 2.f});
+        back->setColor(on ? ccc3(84, 62, 10) : ccc3(0, 0, 0));
+        back->setOpacity(on ? 235 : 170);
+        sprite->addChild(back);
+        auto place = [sprite, on](char const* frame, float size, float x, bool icon) {
+            auto* part = loadedFrameSprite(frame, "GJ_GameSheet03.plist");
+            if (!part) return;
+            part->setScale(size / std::max(1.f, part->getContentSize().height));
+            part->setPosition({x, 14.f});
+            if (icon && !on) {
+                part->setOpacity(150);
+                part->setColor(ccc3(170, 170, 170));
+            }
+            sprite->addChild(part);
+        };
+        place(on ? "GJ_checkOn_001.png" : "GJ_checkOff_001.png", 20.f, 14.f, false);
+        place("GJ_starsIcon_001.png", 13.f, 33.f, true);
+        place("currencyOrbIcon_001.png", 14.f, 47.f, true);
+        auto* text = CCLabelBMFont::create("STARS & ORBS", "bigFont.fnt");
+        text->setColor(on ? ccc3(255, 215, 90) : ccc3(215, 225, 240));
+        text->limitLabelWidth(width - 64.f, .34f, .12f);
+        text->setAnchorPoint({0.f, .5f});
+        text->setPosition({57.f, 14.5f});
+        sprite->addChild(text);
+        return sprite;
+    }
+    void refreshStarsOrbs() {
+        if (m_starsOrbs) m_starsOrbs->setSprite(starsOrbsSprite(rankedStarsOrbsOn(), m_starsOrbsWidth));
+    }
+    // 켜져 있으면 바로 끄고, 꺼져 있으면 안내창("이해합니다")을 거쳐 켠다.
+    void onStarsOrbs(CCObject*) {
+        if (m_transitioning) return;
+        if (rankedStarsOrbsOn()) {
+            Mod::get()->setSavedValue("ranked-rewards", false);
+            refreshStarsOrbs();
+            return;
+        }
+        if (auto* popup = RankedRewardsPopup::create([self = Weak<Season2Layer>(this)] {
+                if (auto owner = self.lock()) owner->refreshStarsOrbs();
+            }))
+            popup->show();
     }
     // RETRY 버튼: 실패한 다운로드를 다시 시작한다.
     void onRetryDownloads(CCObject*) {

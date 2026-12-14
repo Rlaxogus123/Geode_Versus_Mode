@@ -16,6 +16,8 @@
 - resolve_battle: 승패 판정. 기권/안티치트 > 일시정지 한도 > (퍼센트 모드) 목표 도달 순서 > (시간 모드) 시간 안의
   최고 % > (목숨 모드) 클리어 횟수·목숨·최고 %·유저코인.
 - disconnected_side / seat_stale: 한쪽의 소식이 BATTLE_STALE_MS 동안 끊기면 그쪽의 기권으로 처리한다.
+- hold_after_finish / validate_hold / hold_active: 별·오브 방에서 결과가 나온 뒤에도 마지막 시도를 이어 가는
+  자리(보류). 승패는 그대로이고, 기다리는 쪽이 언제까지 기다리는지만 정한다.
 """
 from __future__ import annotations
 
@@ -167,8 +169,22 @@ def canonical(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
+# 두 값이 같은지. 게임은 읽은 방·대결을 통째로 다시 보내는데, 소수점 아래가 없는 실수를 GD 2.2091(Geode 6)은
+# 0.0으로, GD 2.2081(Geode 5)은 0으로 쓴다(자리 좌표 x, y, cameraX, cameraY 등). 두 버전이 섞인 방에서 같은 값이
+# 다르게 적혔다고 쓰기가 거부되지 않도록, 그렇게만 다른 값은 같은 것으로 본다.
 def same(left: Any, right: Any) -> bool:
-    return canonical(left) == canonical(right)
+    return canonical(left) == canonical(right) or canonical(_whole_numbers(left)) == canonical(_whole_numbers(right))
+
+
+def _whole_numbers(value: Any) -> Any:
+    """유한한 정수값 실수를 모두 int로 바꾼 값(0.0 -> 0, -0.0 -> 0, 12.0 -> 12)."""
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) and value.is_integer() else value
+    if isinstance(value, dict):
+        return {key: _whole_numbers(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_whole_numbers(item) for item in value]
+    return value
 
 
 _PLAYER_INT_KEYS = ("attemptsUsed", "bestPercent", "currentPercent", "runNumber", "pausedAt",
@@ -223,7 +239,9 @@ def validate_battle_player(value: Any) -> None:
 def validate_battle(value: Any, room: dict[str, Any]) -> None:
     required = {"id", "firstUid", "activeUid", "firstReachedUid", "opponentRunAtFirst", "winnerUid", "draw", "finishedAt", "host", "guest"}
     require(isinstance(value, dict) and required <= set(value) <=
-            required | {"hostReturned", "guestReturned", "hostReroll", "guestReroll", "rerolled", "timeLimitMs"})
+            required | {"hostReturned", "guestReturned", "hostReroll", "guestReroll", "rerolled", "timeLimitMs", "hold"})
+    if "hold" in value:  # 별·오브 방: 결과 뒤 각 자리의 보류(hold_after_finish)
+        validate_hold(value["hold"])
     # 시간 모드의 길이(ms). 처음 맵을 다 불러온 자리가 보내므로, 릴리스된 뒤에는 항상 있다.
     rules = room.get("rules")
     timed = isinstance(rules, dict) and rules.get("mode") == 2
@@ -620,6 +638,47 @@ def resolve_battle(room: dict[str, Any], actor_uid: str, stamp: int, spectate: b
         battle["draw"] = draw
         battle["winnerUid"] = winner
         battle["finishedAt"] = stamp
+        if rules.get("starsOrbs") is True:  # 별·오브 방(무승부는 보류 없음)
+            battle["hold"] = hold_after_finish(battle, stamp, draw)
+
+
+# 별·오브 방(방장이 켜는 규칙 starsOrbs: 대결을 GD에 저장된 진짜 맵으로 해서 GD가 평소처럼 기록한다): 결과가 나왔을 때
+# 아직 시도 중인 자리는 그 시도를 끝까지 하고, 다른 자리는 그 시도를 (라이브로 보며) 기다린다. 대결의 "hold"는
+# {자리: {"on", "percent", "at"}}로, 결과와 함께 정해지고(hold_after_finish: 시도 중이고 기권·클리어·안티치트 감지가
+# 아니며 무승부가 아닐 때) 그 자리의 "hold" 보고로 바뀐다(이어 하는 동안의 %, 시도가 끝나면 on=false). 기다리는 쪽은
+# 보류 중인 자리의 `at`이 HOLD_SILENCE_MS 넘게 지나거나(그 게임이 멈춤) 맵 플레이 시간이 지나면 스스로 기다림을
+# 끝낸다. 서버는 적어 두기만 하고 승패에는 쓰지 않는다(결과는 이미 정해졌다). 이 규칙이 없는 방에는 "hold"가 없다.
+HOLD_SILENCE_MS = 10_000
+HOLD_SIDES = ("host", "guest")
+
+
+# 결과가 정해지는 순간 각 자리의 보류.
+def hold_after_finish(battle: dict[str, Any], stamp: int, draw: bool = False) -> dict[str, dict[str, Any]]:
+    hold: dict[str, dict[str, Any]] = {}
+    for side in HOLD_SIDES:
+        seat = battle[side]
+        on = bool(not draw and seat["inAttempt"] and not seat["forfeited"] and not seat["cleared"] and not seat["integrityCode"])
+        hold[side] = {"on": on, "percent": int(seat["currentPercent"]) if on else 0, "at": stamp}
+    return hold
+
+
+# 보류의 형식 검사.
+def validate_hold(value: Any) -> None:
+    require(isinstance(value, dict) and set(value) <= set(HOLD_SIDES))
+    for entry in value.values():
+        require(isinstance(entry, dict) and set(entry) == {"on", "percent", "at"})
+        require(isinstance(entry["on"], bool) and is_int(entry["percent"]) and 0 <= entry["percent"] <= 100)
+        require(is_int(entry["at"]) and entry["at"] >= 0)
+
+
+def hold_active(battle: Any, stamp: int) -> bool:
+    """끝난 대결에 아직 보류 중인 자리가 있는지(그 게임이 HOLD_SILENCE_MS 안에 그렇다고 알렸다). 그동안은 라이브
+    중계가 대결을 남겨 두고, 관전자도 계속 볼 수 있다."""
+    hold = battle.get("hold") if isinstance(battle, dict) else None
+    if not isinstance(hold, dict):
+        return False
+    return any(isinstance(entry, dict) and entry.get("on") is True and
+               is_int(entry.get("at")) and stamp - entry["at"] < HOLD_SILENCE_MS for entry in hold.values())
 
 
 def participant_side(room: dict[str, Any], uid: str) -> str | None:

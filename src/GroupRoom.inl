@@ -38,6 +38,13 @@ class GroupRulesPopup final : public ::versus::DeferredPopup {
     TextInput* m_maxInput = nullptr;
     CCMenuItemSpriteExtra* m_apply = nullptr;
     std::vector<CCMenuItemSpriteExtra*> m_steps;
+    // 1.2.0 별·오브(방 규칙): 창 왼쪽 아래 상자(진짜 맵, 결과는 모두의 마지막 시도 뒤 - 켤 때 안내창).
+    // 연습·1배가 아닌 속도면 꺼지고 회색, 핵 허용 방은 못 켠다.
+    bool m_starsOrbs = false, m_hacksRoom = false;
+    CCMenuItemToggler* m_stars = nullptr;
+    CCLabelBMFont* m_starsLabel = nullptr;
+    CCLabelBMFont* m_starsHint = nullptr;
+    static constexpr float kStarsX = 26.f;
 
     // lives(): 생명제 모드, unlimited(): 연습 모드라 시도 제한 없음, clockValue(): 시간제의 고정 시간(m:ss 입력).
     bool lives() const { return m_mode == 0 && !m_practice; }
@@ -83,6 +90,47 @@ class GroupRulesPopup final : public ::versus::DeferredPopup {
         m_livesInput->setEnabled(!m_pending && !autoOn && !unlimited());
         m_livesInput->getBGSprite()->setOpacity(autoOn ? 105 : 230);
         m_maxInput->setEnabled(!m_pending);
+        refreshStars();
+    }
+    // 별·오브 상자: 연습(시간제 아님)·1배가 아닌 속도·핵 허용 방이면 꺼지고 못 켠다(상자 자신을 누른 경우는 onStars).
+    void refreshStars() {
+        if (!m_stars) return;
+        bool const blocked = (m_practice && m_mode != 2) || m_speed != 100 || m_hacksRoom;
+        if (blocked) m_starsOrbs = false;
+        m_stars->toggle(m_starsOrbs);
+        m_stars->setEnabled(!m_pending && !blocked);
+        if (m_starsLabel)
+            m_starsLabel->setColor(m_starsOrbs ? ccc3(255, 215, 90) : blocked ? ccc3(110, 110, 110) : kMuted);
+        if (m_starsHint) {
+            m_starsHint->setString(m_hacksRoom ? "not in a Hacks room" : blocked ? "needs 1x, no Practice" : "the real map");
+            m_starsHint->limitLabelWidth(74.f, .36f, .1f);
+        }
+    }
+    // 별·오브 상자(GD는 이 함수가 끝난 뒤 모양을 뒤집는다). 켜는 것은 안내창을 거쳐서만, 끄는 것은 바로.
+    void onStars(CCObject*) {
+        if (m_pending || !m_stars) return;
+        keepTyped();
+        bool const wanted = !m_stars->isToggled();
+        if (!wanted) {
+            m_starsOrbs = false;
+            if (m_starsLabel) m_starsLabel->setColor(kMuted);
+            return;
+        }
+        m_stars->toggle(true);  // (안내창에서 "이해합니다"를 누르기 전까지는 꺼짐: GD가 이 뒤에 다시 뒤집는다)
+        if ((m_practice && m_mode != 2) || m_speed != 100 || m_hacksRoom) {
+            error("Stars & Orbs needs <cy>Practice</c> off and the speed at <cy>1x</c>, in a room without "
+                  "<cy>Hacks</c>: the real map is played as GD's own play.");
+            return;
+        }
+        if (auto* popup = RankedRewardsPopup::create(
+                [self = Weak<GroupRulesPopup>(this)] {
+                    auto owner = self.lock();
+                    if (!owner || owner->m_pending || !owner->m_stars) return;
+                    owner->m_starsOrbs = true;
+                    owner->refreshStars();
+                },
+                2))
+            popup->show();
     }
     // 현재 값(모드, 연습, 생명/목표, 최대 인원, 속도)을 버튼 문구와 입력창, 안내 문구에 반영한다.
     // 자동 생명이 켜져 있으면 레벨에서 계산한 생명 수를 쓴다.
@@ -135,6 +183,7 @@ class GroupRulesPopup final : public ::versus::DeferredPopup {
                                              : "Best % wins, then fewer failed runs, then coins.");
         m_rulesHint->limitLabelWidth(260.f, .5f, .1f);
         m_rulesHint->setColor(timed ? kTimeHint : kMuted);
+        refreshStars();
     }
     // 맵이 아직 추첨 전(풀에서 굴려야 하거나 랜덤 추첨이 확정되지 않음)인지.
     static bool toRoll(GroupRoomInfo const& room) {
@@ -260,19 +309,21 @@ class GroupRulesPopup final : public ::versus::DeferredPopup {
         compat::unfocus(m_maxInput);
         m_pending = true;
         refresh();
-        Service::get().configureGroup(m_attempts, m_max, m_speed, m_autoLives, m_mode, m_mode != 2 && m_practice,
-                                      m_target, timeRules(),
-                                      [self = Weak<GroupRulesPopup>(this)](bool ok, std::string detail) {
-                                          auto owner = self.lock();
-                                          if (!owner) return;
-                                          owner->m_pending = false;
-                                          owner->refresh();
-                                          if (!ok) {
-                                              error(detail);
-                                              return;
-                                          }
-                                          owner->onClose(nullptr);
-                                      });
+        Service::get().configureGroup(
+            m_attempts, m_max, m_speed, m_autoLives, m_mode, m_mode != 2 && m_practice, m_target, timeRules(),
+            [self = Weak<GroupRulesPopup>(this)](bool ok, std::string detail) {
+                auto owner = self.lock();
+                if (!owner) return;
+                owner->m_pending = false;
+                owner->refresh();
+                if (!ok) {
+                    error(detail);
+                    return;
+                }
+                owner->onClose(nullptr);
+            },
+            m_stars ? std::optional<bool>(m_starsOrbs && !(m_practice && m_mode != 2) && m_speed == 100)
+                    : std::nullopt);  // (별·오브 상자가 있는 창만 보낸다)
     }
     // 방의 현재 규칙으로 값을 채우고 위젯을 배치한다.
     bool init(GroupRoomInfo const& room) {
@@ -377,6 +428,19 @@ class GroupRulesPopup final : public ::versus::DeferredPopup {
         }
         m_rulesHint = label(m_mainLayer, "", {150.f, kRulesHintY}, .5f, 260.f, kMuted, false, "chatFont.fnt");
         m_apply = button(m_buttonMenu, this, menu_selector(GroupRulesPopup::onApply), "Apply", {150.f, kApplyY}, .6f);
+        m_starsOrbs = room.rules.starsOrbs;
+        m_hacksRoom = room.rules.allowHacks;
+        if (::versus::progress::kStarsOrbsEnabled) {
+            m_stars = CCMenuItemToggler::createWithStandardSprites(this, menu_selector(GroupRulesPopup::onStars), .5f);
+            m_stars->setID("group-rules-stars-orbs"_spr);
+            m_stars->setPosition({kStarsX, kApplyY});
+            m_stars->toggle(m_starsOrbs);
+            m_buttonMenu->addChild(m_stars);
+            m_starsLabel = label(m_mainLayer, "Stars & Orbs", {kStarsX + 14.f, kApplyY + 5.f}, .32f, 72.f,
+                                 ccc3(255, 215, 90), true);
+            m_starsHint = label(m_mainLayer, "the real map", {kStarsX + 14.f, kApplyY - 7.f}, .36f, 74.f, kMuted, true,
+                                "chatFont.fnt");
+        }
         showValues();
         refresh();
         return true;
@@ -813,8 +877,12 @@ class GroupSpectatePopup final : public ::versus::DeferredPopup {
                 std::to_string(lives ? std::max(0, rules.attempts - seat.state.attemptsUsed) : seat.state.attemptsUsed)
                     .c_str());
             row.heart->setVisible(lives);
-            bool const playingNow = battle.finishedAt == 0 && battle.releasedAt > 0 && !seat.out &&
-                                    !seat.disqualified && !battle::resultFinal(seat.state, rules) &&
+            // (별·오브 방: 결과 뒤에는 아직 마지막 시도를 하는 좌석 - 그 보류)
+            auto const held = battle.hold.find(seat.profile.uid);
+            bool const holding = battle.finishedAt > 0 && held != battle.hold.end() &&
+                                 holdFresh(held->second, Service::get().serverNow());
+            bool const playingNow = ((battle.finishedAt == 0 && !battle::resultFinal(seat.state, rules)) || holding) &&
+                                    battle.releasedAt > 0 && !seat.out && !seat.disqualified &&
                                     battle::watchableRules(rules) && seat.profile.uid != Service::get().profile().uid;
             bool const watched = !seat.profile.uid.empty() && seat.profile.uid == spectated();
             row.eye->setVisible(playingNow && canWatch() && !watched);
@@ -1538,7 +1606,8 @@ class GroupRoomLayer : public SceneLayer {
                fmt::format(":{}", room.startAt) +
                fmt::format(":{}:{}:{}", room.rules.mode, room.rules.practice, room.rules.targetPercent) +
                fmt::format(":{}:{}:{}", room.rules.timeType, room.rules.timeSeconds, room.rules.timePercent) +
-               (room.mapPool ? fmt::format(":pool{}", room.mapPool->maps.size()) : std::string());
+               (room.mapPool ? fmt::format(":pool{}", room.mapPool->maps.size()) : std::string()) +
+               (room.rules.starsOrbs ? ":stars" : "");
     }
     // 시작 카운트다운 남은 초(올림). 숫자가 바뀔 때 시계 소리를 낸다.
     static int countdownLeft(GroupRoomInfo const& room) {
@@ -1741,6 +1810,18 @@ class GroupRoomLayer : public SceneLayer {
             if (m_cached || room.level.id <= 0)
                 label(m_dynamic, myReady ? "You will play" : "Get ready to play", {centerX, kBannerY - 5.f}, .4f,
                       sideWidth - 18.f, myReady ? ccc3(150, 255, 175) : ccWHITE, false, "chatFont.fnt");
+        } else if (room.rules.starsOrbs && !(room.level.id > 0 && !m_cached && !running)) {
+            // 별·오브 방: 진짜 맵으로 하고, 결과는 모두의 마지막 시도가 끝나야 나온다(매치가 바로 안 끝날 수 있다).
+            auto* banner = NineSlice::create("square02b_001.png");
+            banner->setContentSize({sideWidth - 10.f, 24.f});
+            banner->setColor(ccc3(112, 72, 8));
+            banner->setOpacity(235);
+            banner->setPosition({centerX, kBannerY});
+            m_dynamic->addChild(banner);
+            label(m_dynamic, "STARS & ORBS ON - THE REAL MAP", {centerX, kBannerY + 7.f}, .26f, sideWidth - 18.f,
+                  ccc3(255, 215, 90));
+            label(m_dynamic, "The result waits until everyone's last attempt has ended.", {centerX, kBannerY - 5.f},
+                  .36f, sideWidth - 18.f, ccc3(255, 190, 105), false, "chatFont.fnt");
         }
         bool const roll = groupNeedsRoll(room);
         m_skipMusic = nullptr;

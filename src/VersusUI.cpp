@@ -647,7 +647,7 @@ std::string speedText(int percent) {
     if (percent % 10 == 0) return fmt::format("{:.1f}x", percent / 100.0);
     return fmt::format("{:.2f}x", percent / 100.0);
 }
-// 방 규칙을 한 줄 요약 문자열로 만든다 (모드, 연습, 핵 허용, 속도).
+// 방 규칙을 한 줄 요약 문자열로 만든다 (모드, 연습, 핵 허용, 속도, 별·오브).
 std::string rulesText(GameRules const& rules) {
     std::string result = rules.mode == 2   ? fmt::format("Time {} (Beta)", timeRuleText(rules))
                          : rules.mode == 0 ? (rules.practice ? "Fewest Attempts" : fmt::format("{} Attempts", rules.attempts))
@@ -655,6 +655,7 @@ std::string rulesText(GameRules const& rules) {
     if (rules.practice) result += " / Practice";
     if (rules.allowHacks) result += " / Hacks OK";
     if (rules.speed != 100) result += " / Speed " + speedText(rules.speed);
+    if (rules.starsOrbs) result += " / Stars & Orbs";
     return result;
 }
 
@@ -3534,6 +3535,165 @@ void rulesAutoText(CCNode* holder, std::string const& text, ccColor3B color) {
     single->setPosition({kRulesAutoTextX, kRulesAutoY});
 }
 
+// 별/오브 획득 기능을 켤 때 보여 주는 동의 팝업(랭크: 체크박스, 방: 방장의 규칙 상자).
+// 대전이 실제 GD 저장 맵으로 진행되어 별/오브 합계에 영향을 줄 수 있음을 알리고, "이해합니다"를 누르면
+// (랭크면 ranked-rewards 설정을 저장한 뒤) 콜백을 호출한다.
+class RankedRewardsPopup final : public ::versus::DeferredPopup {
+    std::function<void()> m_enabled;
+    bool m_isKorean = true;
+    CCNode* m_body = nullptr;
+    CCMenuItemSpriteExtra *m_english = nullptr, *m_korean = nullptr, *m_accept = nullptr;
+    int m_kind = 0;  // 0 랭크, 1 1:1 방, 2 그룹 방
+    // 안내 문구(세 번째는 경고라 render에서 강조 표시한다). 1.2.0: 결과가 나와도 시도 중이면 그 시도가 끝날 때까지 결과
+    // 창이 안 뜬다(보류), 관전자 모드의 플레이는 반영되지 않는다. 방이면 첫 줄이 그 방의 것, 그룹 방은 모두의 마지막
+    // 시도를 기다린다는 줄이 더 있다.
+    std::vector<std::string> rules() const {
+        std::vector<std::string> lines;
+        if (m_isKorean)
+            lines = {"Versus \xEB\x9E\xAD\xED\x81\xAC \xEA\xB2\x8C\xEC\x9E\x84\xEC\x97\x90\xEC\x84\x9C \xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xED\x95\x9C \xEB\xA7\xB5\xEC\x9D\x98 \xEC\xA7\x84\xED\x96\x89\xEB\x8F\x84(\xEC\x8B\x9C\xEB\x8F\x84 \xED\x9A\x9F\xEC\x88\x98\xC2\xB7\xEC\xB5\x9C\xEA\xB3\xA0 %\xC2\xB7\xED\x81\xB4\xEB\xA6\xAC\xEC\x96\xB4)\xEC\x99\x80 \xEC\x98\xA4\xEB\xB8\x8C, \xEB\xB3\x84\xEC\x9D\x98 \xEA\xB0\x9C\xEC\x88\x98\xEA\xB0\x80 GD\xEC\x97\x90 \xEB\xB0\x98\xEC\x98\x81\xEB\x90\xA9\xEB\x8B\x88\xEB\x8B\xA4.", "\xEB\x8C\x80\xEA\xB2\xB0\xEC\x9D\x80 \xEB\xB3\xB5\xEC\x82\xAC\xEB\xB3\xB8\xEC\x9D\xB4 \xEC\x95\x84\xEB\x8B\x88\xEB\x9D\xBC GD\xEC\x97\x90 \xEC\xA0\x80\xEC\x9E\xA5\xEB\x90\x9C \xEC\xA7\x84\xEC\xA7\x9C \xEB\xA7\xB5\xEC\x9C\xBC\xEB\xA1\x9C \xEC\xA7\x84\xED\x96\x89\xEB\x90\x98\xEA\xB3\xA0, \xEA\xB8\xB0\xEB\xA1\x9D\xEA\xB3\xBC \xEB\xB3\xB4\xEC\x83\x81\xEC\x9D\x80 GD\xEA\xB0\x80 \xED\x8F\x89\xEC\x86\x8C \xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xEC\xB2\x98\xEB\x9F\xBC \xEC\xA7\x81\xEC\xA0\x91 \xEC\xA0\x80\xEC\x9E\xA5\xED\x95\xA9\xEB\x8B\x88\xEB\x8B\xA4. \xEB\xB0\x9B\xEC\x9D\x80 \xEC\x98\xA4\xEB\xB8\x8C\xC2\xB7\xEB\xB3\x84\xEC\x9D\x80 \xEB\x8C\x80\xEA\xB2\xB0\xEC\x9D\xB4 \xEB\x81\x9D\xEB\x82\x9C \xEB\x92\xA4 \xED\x95\x9C \xEB\xB2\x88\xEC\x97\x90 \xEB\xB3\xB4\xEC\x97\xAC \xEB\x93\x9C\xEB\xA6\xBD\xEB\x8B\x88\xEB\x8B\xA4.", "\xEC\x9D\xB4 \xEA\xB8\xB0\xEB\x8A\xA5\xEC\x9D\x84 \xEC\x82\xAC\xEC\x9A\xA9\xED\x95\x98\xEB\xA9\xB4 \xEC\x8B\xA4\xEC\xA0\x9C\xEB\xA1\x9C GD \xEB\xA6\xAC\xEB\x8D\x94\xEB\xB3\xB4\xEB\x93\x9C\xEC\x9D\x98 \xEB\xB3\x84/\xEC\x98\xA4\xEB\xB8\x8C \xEC\x88\x98\xEC\xA7\x91\xEC\x97\x90 \xEC\x98\x81\xED\x96\xA5\xEC\x9D\xB4 \xEA\xB0\x88 \xEC\x88\x98 \xEC\x9E\x88\xEC\x9C\xBC\xEB\xAF\x80\xEB\xA1\x9C, \xEC\x9B\x90\xEC\xB9\x98 \xEC\x95\x8A\xEC\x9C\xBC\xEC\x8B\x9C\xEB\x8A\x94 \xEB\xB6\x84\xEB\x93\xA4\xEC\x9D\x80 \xEC\x9D\xB4 \xEA\xB8\xB0\xEB\x8A\xA5\xEC\x9D\x84 \xEA\xBA\xBC \xEC\xA3\xBC\xEC\x8B\x9C\xEA\xB8\xB0 \xEB\xB0\x94\xEB\x9E\x8D\xEB\x8B\x88\xEB\x8B\xA4.", "\xEC\x8B\x9C\xEC\x9E\x91 \xEC\x9C\x84\xEC\xB9\x98(Start Pos)\xEA\xB0\x80 \xEC\x9E\x88\xEB\x8A\x94 \xEB\xA7\xB5\xEA\xB3\xBC \xED\x95\xB5\xEC\x9D\xB4 \xEC\xBC\x9C\xEC\xA7\x84 \xEC\x83\x81\xED\x83\x9C\xEC\x9D\x98 \xED\x81\xB4\xEB\xA6\xAC\xEC\x96\xB4\xEB\x8A\x94 \xEB\xB0\x98\xEC\x98\x81\xEB\x90\x98\xEC\xA7\x80 \xEC\x95\x8A\xEC\x8A\xB5\xEB\x8B\x88\xEB\x8B\xA4. \xEC\x96\xB8\xEC\xA0\x9C\xEB\x93\xA0 \xEB\x81\x8C \xEC\x88\x98 \xEC\x9E\x88\xEC\x8A\xB5\xEB\x8B\x88\xEB\x8B\xA4."};
+        else
+            lines = {
+                "The progress (attempts, best %, clears), orbs and stars of the maps you play in Versus Ranked games "
+                "count in GD.",
+                "The battle is played on the real map saved in GD, not a copy, and GD saves the records and rewards "
+                "itself, just like normal play. What you earned is shown once the battle is over.",
+                "Using this can actually affect your star / orb totals on GD's leaderboards. If you do not want that, "
+                "please keep this feature off.",
+                "Maps with start positions and clears made with a hack on do not count. You can turn it off at any "
+                "time."};
+        if (m_kind > 0)
+            lines[0] = m_isKorean ? "\xEC\x9D\xB4 \xEB\xB0\xA9\xEC\x97\x90\xEC\x84\x9C \xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xED\x95\x9C \xEB\xA7\xB5\xEC\x9D\x98 \xEC\xA7\x84\xED\x96\x89\xEB\x8F\x84(\xEC\x8B\x9C\xEB\x8F\x84 \xED\x9A\x9F\xEC\x88\x98\xC2\xB7\xEC\xB5\x9C\xEA\xB3\xA0 %\xC2\xB7\xED\x81\xB4\xEB\xA6\xAC\xEC\x96\xB4)\xEC\x99\x80 \xEC\x98\xA4\xEB\xB8\x8C, \xEB\xB3\x84\xEC\x9D\x98 \xEA\xB0\x9C\xEC\x88\x98\xEA\xB0\x80 GD\xEC\x97\x90 \xEB\xB0\x98\xEC\x98\x81\xEB\x90\xA9\xEB\x8B\x88\xEB\x8B\xA4."
+                                  : "The progress (attempts, best %, clears), orbs and stars of the maps you play in this "
+                                    "room count in GD.";
+        lines.push_back(m_isKorean ? "\xEA\xB2\xB0\xEA\xB3\xBC\xEA\xB0\x80 \xEB\x82\x98\xEC\x99\x80\xEB\x8F\x84 \xEB\x82\xB4\xEA\xB0\x80 \xEC\x95\x84\xEC\xA7\x81 \xEC\x8B\x9C\xEB\x8F\x84 \xEC\xA4\x91\xEC\x9D\xB4\xEB\xA9\xB4 \xEA\xB7\xB8 \xEC\x8B\x9C\xEB\x8F\x84\xEA\xB0\x80 \xEB\x81\x9D\xEB\x82\xA0 \xEB\x95\x8C\xEA\xB9\x8C\xEC\xA7\x80 \xEA\xB2\xB0\xEA\xB3\xBC \xEC\xB0\xBD\xEC\x9D\xB4 \xEB\x9C\xA8\xEC\xA7\x80 \xEC\x95\x8A\xEC\x8A\xB5\xEB\x8B\x88\xEB\x8B\xA4. \xEA\xB7\xB8\xEB\x9E\x98\xEC\x84\x9C \xEB\xA7\xA4\xEC\xB9\x98\xEA\xB0\x80 \xEB\xB0\x94\xEB\xA1\x9C \xEB\x81\x9D\xEB\x82\x98\xEC\xA7\x80 \xEC\x95\x8A\xEC\x9D\x84 \xEC\x88\x98 \xEC\x9E\x88\xEC\x8A\xB5\xEB\x8B\x88\xEB\x8B\xA4."
+                                   : "If the result comes while you are still in an attempt, the result screen waits for "
+                                     "that attempt to end - so a match may not end right away.");
+        lines.push_back(m_isKorean ? "\xEB\xAA\xA9\xEC\x88\xA8\xEC\x9D\x84 \xEB\x8B\xA4 \xEC\x93\xB0\xEA\xB1\xB0\xEB\x82\x98 \xEA\xB2\xB0\xEA\xB3\xBC\xEA\xB0\x80 \xEC\xA0\x95\xED\x95\xB4\xEC\xA0\xB8 \xEA\xB4\x80\xEC\xA0\x84\xEC\x9E\x90 \xEB\xAA\xA8\xEB\x93\x9C\xEA\xB0\x80 \xEB\x90\x98\xEB\xA9\xB4, \xEA\xB7\xB8\xEB\x95\x8C\xEB\xB6\x80\xED\x84\xB0 \xED\x95\x98\xEB\x8A\x94 \xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xEB\x8A\x94 GD\xEC\x97\x90 \xEB\xB0\x98\xEC\x98\x81\xEB\x90\x98\xEC\xA7\x80 \xEC\x95\x8A\xEC\x8A\xB5\xEB\x8B\x88\xEB\x8B\xA4(\xEB\xB3\x84\xC2\xB7\xEC\x98\xA4\xEB\xB8\x8C\xEB\xA5\xBC \xEB\xB0\x9B\xEC\x9D\x84 \xEC\x88\x98 \xEC\x97\x86\xEC\x9D\x8C)."
+                                   : "Once your lives are used up or your result is decided you are in spectator mode: "
+                                     "nothing you play there counts in GD (no stars or orbs).");
+        if (m_kind == 2)
+            lines.push_back(m_isKorean ? "\xEA\xB7\xB8\xEB\xA3\xB9 \xEB\xB0\xA9\xEC\x97\x90\xEC\x84\x9C\xEB\x8A\x94 \xEB\xAA\xA8\xEB\x93\xA0 \xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xEC\x96\xB4\xEC\x9D\x98 \xEB\xA7\x88\xEC\xA7\x80\xEB\xA7\x89 \xEC\x8B\x9C\xEB\x8F\x84\xEA\xB0\x80 \xEB\x81\x9D\xEB\x82\x98\xEC\x95\xBC \xEA\xB2\xB0\xEA\xB3\xBC\xEA\xB0\x80 \xEB\x82\x98\xEC\x98\xB5\xEB\x8B\x88\xEB\x8B\xA4."
+                                       : "In a Group room the result waits until everyone's last attempt has ended.");
+        return lines;
+    }
+    // 'I Understand' 버튼 스프라이트. 시스템 폰트로 언어별 텍스트를 얹는다.
+    static CCSprite* acceptSprite(bool korean) {
+        auto* sprite = ButtonSprite::create(" ", 92, true, "goldFont.fnt", "GJ_button_01.png", 30.f, .6f);
+        auto* text =
+            createSystemText(korean ? "\xEC\x9D\xB4\xED\x95\xB4\xED\x95\xA9\xEB\x8B\x88\xEB\x8B\xA4" : "I Understand",
+                             13.f, 0.f, kCCTextAlignmentCenter, TextWeight::Bold);
+        text->setAnchorPoint({.5f, .5f});
+        text->setPosition({sprite->getContentSize().width / 2.f, sprite->getContentSize().height / 2.f + 1.f});
+        sprite->addChild(text, 5);
+        return sprite;
+    }
+    void render() {
+        m_body->removeAllChildren();
+        bool const ko = m_isKorean;
+        auto* head = createSystemText(m_kind > 0 ? (ko ? "\xEC\x9D\xB4 \xEB\xB0\xA9\xEC\x97\x90\xEC\x84\x9C \xEB\xB3\x84\xEA\xB3\xBC \xEC\x98\xA4\xEB\xB8\x8C \xEB\xB0\x9B\xEA\xB8\xB0" : "Earn stars & orbs in this room")
+                                                 : (ko ? "\xEB\x9E\xAD\xED\x81\xAC\xEC\x97\x90\xEC\x84\x9C \xEB\xB3\x84\xEA\xB3\xBC \xEC\x98\xA4\xEB\xB8\x8C \xEB\xB0\x9B\xEA\xB8\xB0" : "Earn stars & orbs in Ranked"),
+                                      15.f, 0.f, kCCTextAlignmentCenter, TextWeight::Bold);
+        head->setAnchorPoint({.5f, .5f});
+        head->setPosition({190.f, kHeadY});
+        head->setColor(ccc3(255, 222, 90));
+        m_body->addChild(head);
+        float const half = head->getContentSize().width / 2.f;
+        if (auto* star = loadedFrameSprite("GJ_starsIcon_001.png", "GJ_GameSheet03.plist")) {
+            star->setScale(16.f / std::max(1.f, star->getContentSize().height));
+            star->setPosition({190.f - half - 14.f, kHeadY});
+            m_body->addChild(star);
+        }
+        if (auto* orb = loadedFrameSprite("currencyOrbIcon_001.png", "GJ_GameSheet03.plist")) {
+            orb->setScale(17.f / std::max(1.f, orb->getContentSize().height));
+            orb->setPosition({190.f + half + 14.f, kHeadY});
+            m_body->addChild(orb);
+        }
+        auto const texts = rules();
+        for (float size : {12.f, 11.f, 10.f, 9.f, 8.f}) {
+            std::vector<CCSprite*> made;
+            float height = 0.f;
+            for (size_t i = 0; i < texts.size(); ++i) {
+                auto* bullet = createSystemText("\xE2\x80\xA2", size, 0.f, kCCTextAlignmentLeft, TextWeight::Bold);
+                bullet->setColor(ccc3(255, 190, 105));
+                bool const warning = i == 2;
+                auto* words = createSystemText(texts[i], size, 322.f, kCCTextAlignmentLeft,
+                                               warning ? TextWeight::Bold : TextWeight::Regular);
+                if (warning) words->setColor(ccc3(255, 140, 100));
+                made.push_back(bullet);
+                made.push_back(words);
+                height += words->getContentSize().height + 4.f;
+            }
+            if (height > kTextHeight && size > 8.f) continue;
+            float y = kTextTop;
+            for (size_t i = 0; i + 1 < made.size(); i += 2) {
+                made[i]->setAnchorPoint({0.f, 1.f});
+                made[i]->setPosition({22.f, y});
+                m_body->addChild(made[i]);
+                made[i + 1]->setAnchorPoint({0.f, 1.f});
+                made[i + 1]->setPosition({34.f, y});
+                m_body->addChild(made[i + 1]);
+                y -= made[i + 1]->getContentSize().height + 4.f;
+            }
+            break;
+        }
+        m_accept->setSprite(acceptSprite(ko));
+        for (auto* item : {m_english, m_korean}) cascadeOpacity(item);
+        m_english->setOpacity(ko ? 130 : 255);
+        m_korean->setOpacity(ko ? 255 : 130);
+    }
+    void language(bool korean) {
+        m_isKorean = korean;
+        Mod::get()->setSavedValue("patch-notes-korean", korean);
+        render();
+    }
+    void english(CCObject*) { language(false); }
+    void korean(CCObject*) { language(true); }
+    void onCancel(CCObject*) { onClose(nullptr); }
+    // 동의 저장 후 팝업을 닫고, 닫은 다음에 콜백을 실행한다.
+    void onAccept(CCObject*) {
+        if (m_kind == 0) Mod::get()->setSavedValue("ranked-rewards", true);  // (방: 규칙 창의 상자가 받는다)
+        auto done = std::move(m_enabled);
+        onClose(nullptr);
+        if (done) done();
+    }
+    // 팝업 크기와 안내 문구 영역(1.2.0: 줄이 늘어 262 -> 300).
+    static constexpr float kPopupHeight = 300.f, kHeadY = 252.f, kTextTop = 235.f, kTextHeight = 188.f;
+    bool init(std::function<void()> enabled, int kind) {
+        if (!Popup::init(380.f, kPopupHeight, "GJ_square02.png")) return false;
+        m_enabled = std::move(enabled);
+        m_kind = kind;
+        setTitle("Stars & Orbs", "goldFont.fnt", .75f);
+        setID("versus-ranked-rewards"_spr);
+        panel(m_mainLayer, {14.f, 44.f}, {352.f, 196.f}, false);
+        m_body = CCNode::create();
+        m_mainLayer->addChild(m_body, 2);
+        m_english =
+            button(m_buttonMenu, this, menu_selector(RankedRewardsPopup::english), "English", {50.f, 24.f}, .42f);
+        m_korean = button(m_buttonMenu, this, menu_selector(RankedRewardsPopup::korean), "Korean", {118.f, 24.f}, .42f);
+        button(m_buttonMenu, this, menu_selector(RankedRewardsPopup::onCancel), "Cancel", {224.f, 24.f}, .5f,
+               "GJ_button_04.png");
+        m_accept = CCMenuItemSpriteExtra::create(acceptSprite(true), this, menu_selector(RankedRewardsPopup::onAccept));
+        m_accept->setPosition({314.f, 24.f});
+        m_accept->setID("ranked-rewards-accept"_spr);
+        m_buttonMenu->addChild(m_accept);
+        m_isKorean = Mod::get()->getSavedValue<bool>("patch-notes-korean", true);
+        render();
+        return true;
+    }
+
+public:
+    // kind: 0 랭크(이해합니다 = 저장값을 켬), 1 1:1 방, 2 그룹 방(이해합니다 = 호출한 규칙 창의 상자를 켬).
+    static RankedRewardsPopup* create(std::function<void()> enabled, int kind = 0) {
+        auto* result = new RankedRewardsPopup;
+        if (result->init(std::move(enabled), kind)) {
+            result->autorelease();
+            return result;
+        }
+        delete result;
+        return nullptr;
+    }
+};
+
 // 방 규칙(모드, 시도 횟수, 목표 퍼센트, 연습, 핵 허용, 속도 등)을 고르는 팝업.
 class GameRulesPopup : public ::versus::DeferredPopup {
     // 편집 중인 규칙 사본과 대상 방 ID. 방장이 아니거나 이미 시작/맵 추첨 중이면 읽기 전용(m_readOnly)으로 열린다.
@@ -3566,6 +3726,10 @@ class GameRulesPopup : public ::versus::DeferredPopup {
     CCLabelBMFont* m_timeTypeLabel = nullptr;
     CCNode* m_beta = nullptr;
     bool m_savedPractice = false;
+    // 1.2.0 별·오브(방 규칙): 창 왼쪽 아래 상자(진짜 맵, 결과 뒤 보류 - 켤 때 안내창). 연습·핵·1배가 아닌 속도면 꺼지고 회색.
+    CCMenuItemToggler* m_stars = nullptr;
+    CCLabelBMFont* m_starsLabel = nullptr;
+    CCLabelBMFont* m_starsHint = nullptr;
     // Auto 목숨 계산에 쓰는 방의 레벨 정보와 랜덤 맵 여부, 플랫포머 맵 여부(Percent·Time 모드 불가).
     LevelInfo m_level;
     bool m_random = false;
@@ -3643,8 +3807,55 @@ class GameRulesPopup : public ::versus::DeferredPopup {
                             .32f, 276.f, kMuted, false, "chatFont.fnt");
         m_save = button(m_buttonMenu, this, menu_selector(GameRulesPopup::onSave), m_readOnly ? "OK" : "Apply",
                         {165.f, 25.f}, .62f);
+        if (::versus::progress::kStarsOrbsEnabled) {
+            m_stars = CCMenuItemToggler::createWithStandardSprites(this, menu_selector(GameRulesPopup::onStars), .5f);
+            m_stars->setID("rules-stars-orbs"_spr);
+            m_stars->setPosition({kStarsX, 25.f});
+            m_stars->toggle(m_rules.starsOrbs);
+            m_buttonMenu->addChild(m_stars);
+            m_starsLabel = label(m_mainLayer, "Stars & Orbs", {kStarsX + 14.f, 30.f}, .34f, 84.f, kStarsGold, true);
+            m_starsHint = label(m_mainLayer, "the real map", {kStarsX + 14.f, 18.f}, .4f, 84.f, kMuted, true,
+                                "chatFont.fnt");
+        }
         refresh();
         return true;
+    }
+    static constexpr float kStarsX = 28.f;
+    static constexpr ccColor3B kStarsGold = {255, 215, 90};
+    // 별·오브 상자의 글자 색(켜짐 금색, 꺼짐 회색, 못 켬 더 흐림).
+    void starsLook(bool blocked) {
+        if (m_starsLabel) m_starsLabel->setColor(m_rules.starsOrbs ? kStarsGold : blocked ? ccc3(110, 110, 110) : kMuted);
+        if (m_starsHint) {
+            m_starsHint->setString(blocked ? "needs 1x, no Practice / Hacks" : "the real map");
+            m_starsHint->limitLabelWidth(84.f, .4f, .1f);
+        }
+    }
+    // 별·오브 상자(GD는 이 함수가 끝난 뒤 모양을 뒤집는다). 켜는 것은 안내창을 거쳐서만, 끄는 것은 바로.
+    void onStars(CCObject*) {
+        if (m_pending || m_readOnly || !m_stars) return;
+        readValue();
+        bool const wanted = !m_stars->isToggled();
+        if (!wanted) {
+            m_rules.starsOrbs = false;
+            starsLook(false);
+            return;
+        }
+        m_stars->toggle(true);  // (안내창에서 "이해합니다"를 누르기 전까지는 꺼짐: GD가 이 뒤에 다시 뒤집는다)
+        if (m_rules.practice || m_rules.allowHacks || m_rules.speed != 100) {
+            error("Stars & Orbs needs <cy>Practice</c> and <cy>Hacks</c> off and the speed at <cy>1x</c>: the real "
+                  "map is played as GD's own play.");
+            return;
+        }
+        if (auto* popup = RankedRewardsPopup::create(
+                [self = Weak<GameRulesPopup>(this)] {
+                    auto owner = self.lock();
+                    if (!owner || owner->m_pending || owner->m_readOnly || !owner->m_stars) return;
+                    owner->m_rules.starsOrbs = true;
+                    owner->m_stars->toggle(true);
+                    owner->starsLook(false);
+                },
+                1))
+            popup->show();
     }
     // 입력창 값을 현재 모드의 값(시도 횟수 1~99, 목표 퍼센트 1~100, 시간제의 시간 0:10~99:59 또는 맵 길이 비율
     // 1~9999%)으로 읽어 m_rules에 반영한다. 범위를 벗어나면 false (showError면 안내도 띄움).
@@ -3741,6 +3952,13 @@ class GameRulesPopup : public ::versus::DeferredPopup {
             m_less->setVisible(false);
             m_more->setVisible(false);
             m_value->getBGSprite()->setOpacity(190);
+        }
+        if (m_stars) {  // (상자 자신을 누른 경우는 onStars)
+            bool const blocked = m_rules.practice || m_rules.allowHacks || m_rules.speed != 100;
+            if (blocked) m_rules.starsOrbs = false;
+            m_stars->toggle(m_rules.starsOrbs);
+            m_stars->setEnabled(!m_pending && !m_readOnly && !blocked);
+            starsLook(blocked);
         }
     }
     // 속도를 25%씩 조절한다 (50~300%).
@@ -4167,10 +4385,12 @@ class LobbyLayer : public SceneLayer {
             room.host.membership, room.host.cosmetics);
         auto* modeBadge = NineSlice::create("square02b_001.png");
         modeBadge->setContentSize({badgeWidth, rowHeight - 10.f});
-        modeBadge->setColor(ccc3(58, 28, 104));
+        modeBadge->setColor(room.rules.starsOrbs ? ccc3(84, 62, 10) : ccc3(58, 28, 104));  // (별·오브 방: 금색)
         modeBadge->setPosition({badgeX + badgeWidth / 2.f, rowHeight / 2.f});
         rowSprite->addChild(modeBadge);
-        label(rowSprite, "GROUP", {badgeX + badgeWidth / 2.f, rowHeight * .66f}, .28f, badgeWidth - 8.f, accent);
+        label(rowSprite, room.rules.starsOrbs ? "GROUP - STARS & ORBS" : "GROUP",
+              {badgeX + badgeWidth / 2.f, rowHeight * .66f}, .28f, badgeWidth - 8.f,
+              room.rules.starsOrbs ? ccc3(255, 215, 90) : accent);
         auto const groupSpeed = room.rules.speed != 100 ? " / " + speedText(room.rules.speed) : std::string();
         auto const groupRule = room.rules.mode == 2   ? fmt::format("Time {} (Beta)", timeRuleText(room.rules))
                                : room.rules.mode == 1 ? fmt::format("First to {}%", room.rules.targetPercent)
@@ -4287,13 +4507,18 @@ class LobbyLayer : public SceneLayer {
                 room.host.membership, room.host.cosmetics);
             auto* modeBadge = NineSlice::create("square02b_001.png");
             modeBadge->setContentSize({badgeWidth, rowHeight - 10.f});
-            modeBadge->setColor(room.rules.mode == 2   ? ccc3(92, 52, 18)
-                                : room.rules.mode == 1 ? ccc3(23, 68, 119)
-                                                       : ccc3(7, 56, 85));
+            // (별·오브 방은 배지가 금색이고 모드 뒤에 STARS & ORBS)
+            modeBadge->setColor(room.rules.starsOrbs     ? ccc3(84, 62, 10)
+                                : room.rules.mode == 2   ? ccc3(92, 52, 18)
+                                : room.rules.mode == 1   ? ccc3(23, 68, 119)
+                                                         : ccc3(7, 56, 85));
             modeBadge->setPosition({badgeX + badgeWidth / 2.f, rowHeight / 2.f});
             rowSprite->addChild(modeBadge);
-            label(rowSprite, room.rules.mode == 2 ? "TIME (BETA)" : room.rules.mode == 1 ? "PERCENT" : "ATTEMPTS",
-                  {badgeX + badgeWidth / 2.f, rowHeight * .66f}, .28f, badgeWidth - 8.f, accent);
+            label(rowSprite,
+                  std::string(room.rules.mode == 2 ? "TIME (BETA)" : room.rules.mode == 1 ? "PERCENT" : "ATTEMPTS") +
+                      (room.rules.starsOrbs ? " - STARS & ORBS" : ""),
+                  {badgeX + badgeWidth / 2.f, rowHeight * .66f}, .28f, badgeWidth - 8.f,
+                  room.rules.starsOrbs ? ccc3(255, 215, 90) : accent);
             label(rowSprite, rulesText(room.rules), {badgeX + badgeWidth / 2.f, rowHeight * .32f}, .41f,
                   badgeWidth - 8.f, kIce, false, "chatFont.fnt");
             auto* statusBadge = NineSlice::create("square02b_001.png");
@@ -4542,6 +4767,7 @@ void ruleChips(CCNode* parent, GameRules const& rules, CCPoint center, float max
          rules.allowHacks ? ccc3(255, 150, 70) : ccc3(135, 255, 175)},
     };
     if (rules.speed != 100) chips.push_back({"SPEED " + speedText(rules.speed), ccc3(255, 120, 200)});
+    if (rules.starsOrbs) chips.push_back({"STARS & ORBS", ccc3(255, 215, 90)});
     int const count = static_cast<int>(chips.size());
     float const gap = 6.f;
     float const chipWidth = std::min(118.f, (maxWidth - (count - 1) * gap) / count);
@@ -6431,140 +6657,6 @@ public:
     }
 };
 
-// Ranked에서 별/오브 획득 기능을 켤 때 보여 주는 동의 팝업.
-// 대전이 실제 GD 저장 맵으로 진행되어 별/오브 합계에 영향을 줄 수 있음을 알리고,
-// "이해합니다"를 누르면 ranked-rewards 설정을 저장한 뒤 콜백을 호출한다.
-class RankedRewardsPopup final : public ::versus::DeferredPopup {
-    std::function<void()> m_enabled;
-    bool m_isKorean = true;
-    CCNode* m_body = nullptr;
-    CCMenuItemSpriteExtra *m_english = nullptr, *m_korean = nullptr, *m_accept = nullptr;
-    // 안내 문구 4개 (세 번째는 경고라 render에서 강조 표시한다).
-    std::vector<std::string> rules() const {
-        if (m_isKorean)
-            return {
-                "Versus \xEB\x9E\xAD\xED\x81\xAC \xEA\xB2\x8C\xEC\x9E\x84\xEC\x97\x90\xEC\x84\x9C \xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xED\x95\x9C \xEB\xA7\xB5\xEC\x9D\x98 \xEC\xA7\x84\xED\x96\x89\xEB\x8F\x84(\xEC\x8B\x9C\xEB\x8F\x84 \xED\x9A\x9F\xEC\x88\x98\xC2\xB7\xEC\xB5\x9C\xEA\xB3\xA0 %\xC2\xB7\xED\x81\xB4\xEB\xA6\xAC\xEC\x96\xB4)\xEC\x99\x80 \xEC\x98\xA4\xEB\xB8\x8C, \xEB\xB3\x84\xEC\x9D\x98 \xEA\xB0\x9C\xEC\x88\x98\xEA\xB0\x80 GD\xEC\x97\x90 \xEB\xB0\x98\xEC\x98\x81\xEB\x90\xA9\xEB\x8B\x88\xEB\x8B\xA4.", "\xEB\x8C\x80\xEA\xB2\xB0\xEC\x9D\x80 \xEB\xB3\xB5\xEC\x82\xAC\xEB\xB3\xB8\xEC\x9D\xB4 \xEC\x95\x84\xEB\x8B\x88\xEB\x9D\xBC GD\xEC\x97\x90 \xEC\xA0\x80\xEC\x9E\xA5\xEB\x90\x9C \xEC\xA7\x84\xEC\xA7\x9C \xEB\xA7\xB5\xEC\x9C\xBC\xEB\xA1\x9C \xEC\xA7\x84\xED\x96\x89\xEB\x90\x98\xEA\xB3\xA0, \xEA\xB8\xB0\xEB\xA1\x9D\xEA\xB3\xBC \xEB\xB3\xB4\xEC\x83\x81\xEC\x9D\x80 GD\xEA\xB0\x80 \xED\x8F\x89\xEC\x86\x8C \xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xEC\xB2\x98\xEB\x9F\xBC \xEC\xA7\x81\xEC\xA0\x91 \xEC\xA0\x80\xEC\x9E\xA5\xED\x95\xA9\xEB\x8B\x88\xEB\x8B\xA4. \xEB\xB0\x9B\xEC\x9D\x80 \xEC\x98\xA4\xEB\xB8\x8C\xC2\xB7\xEB\xB3\x84\xEC\x9D\x80 \xEB\x8C\x80\xEA\xB2\xB0\xEC\x9D\xB4 \xEB\x81\x9D\xEB\x82\x9C \xEB\x92\xA4 \xED\x95\x9C \xEB\xB2\x88\xEC\x97\x90 \xEB\xB3\xB4\xEC\x97\xAC \xEB\x93\x9C\xEB\xA6\xBD\xEB\x8B\x88\xEB\x8B\xA4.", "\xEC\x9D\xB4 \xEA\xB8\xB0\xEB\x8A\xA5\xEC\x9D\x84 \xEC\x82\xAC\xEC\x9A\xA9\xED\x95\x98\xEB\xA9\xB4 \xEC\x8B\xA4\xEC\xA0\x9C\xEB\xA1\x9C GD \xEB\xA6\xAC\xEB\x8D\x94\xEB\xB3\xB4\xEB\x93\x9C\xEC\x9D\x98 \xEB\xB3\x84/\xEC\x98\xA4\xEB\xB8\x8C \xEC\x88\x98\xEC\xA7\x91\xEC\x97\x90 \xEC\x98\x81\xED\x96\xA5\xEC\x9D\xB4 \xEA\xB0\x88 \xEC\x88\x98 \xEC\x9E\x88\xEC\x9C\xBC\xEB\xAF\x80\xEB\xA1\x9C, \xEC\x9B\x90\xEC\xB9\x98 \xEC\x95\x8A\xEC\x9C\xBC\xEC\x8B\x9C\xEB\x8A\x94 \xEB\xB6\x84\xEB\x93\xA4\xEC\x9D\x80 \xEC\x9D\xB4 \xEA\xB8\xB0\xEB\x8A\xA5\xEC\x9D\x84 \xEA\xBA\xBC \xEC\xA3\xBC\xEC\x8B\x9C\xEA\xB8\xB0 \xEB\xB0\x94\xEB\x9E\x8D\xEB\x8B\x88\xEB\x8B\xA4.", "\xEC\x8B\x9C\xEC\x9E\x91 \xEC\x9C\x84\xEC\xB9\x98(Start Pos)\xEA\xB0\x80 \xEC\x9E\x88\xEB\x8A\x94 \xEB\xA7\xB5\xEA\xB3\xBC \xED\x95\xB5\xEC\x9D\xB4 \xEC\xBC\x9C\xEC\xA7\x84 \xEC\x83\x81\xED\x83\x9C\xEC\x9D\x98 \xED\x81\xB4\xEB\xA6\xAC\xEC\x96\xB4\xEB\x8A\x94 \xEB\xB0\x98\xEC\x98\x81\xEB\x90\x98\xEC\xA7\x80 \xEC\x95\x8A\xEC\x8A\xB5\xEB\x8B\x88\xEB\x8B\xA4. \xEC\x96\xB8\xEC\xA0\x9C\xEB\x93\xA0 \xEB\x81\x8C \xEC\x88\x98 \xEC\x9E\x88\xEC\x8A\xB5\xEB\x8B\x88\xEB\x8B\xA4."};
-        return {
-            "The progress (attempts, best %, clears), orbs and stars of the maps you play in Versus Ranked games count in GD.",
-            "The battle is played on the real map saved in GD, not a copy, and GD saves the records and rewards itself, just like normal play. What you earned is shown once the battle is over.",
-            "Using this can actually affect your star / orb totals on GD's leaderboards. If you do not want that, please keep this feature off.",
-            "Maps with start positions and clears made with a hack on do not count. You can turn it off at any time."};
-    }
-    // 'I Understand' 버튼 스프라이트. 시스템 폰트로 언어별 텍스트를 얹는다.
-    static CCSprite* acceptSprite(bool korean) {
-        auto* sprite = ButtonSprite::create(" ", 92, true, "goldFont.fnt", "GJ_button_01.png", 30.f, .6f);
-        auto* text =
-            createSystemText(korean ? "\xEC\x9D\xB4\xED\x95\xB4\xED\x95\xA9\xEB\x8B\x88\xEB\x8B\xA4" : "I Understand",
-                             13.f, 0.f, kCCTextAlignmentCenter, TextWeight::Bold);
-        text->setAnchorPoint({.5f, .5f});
-        text->setPosition({sprite->getContentSize().width / 2.f, sprite->getContentSize().height / 2.f + 1.f});
-        sprite->addChild(text, 5);
-        return sprite;
-    }
-    void render() {
-        m_body->removeAllChildren();
-        bool const ko = m_isKorean;
-        auto* head = createSystemText(
-            ko ? "\xEB\x9E\xAD\xED\x81\xAC\xEC\x97\x90\xEC\x84\x9C \xEB\xB3\x84\xEA\xB3\xBC \xEC\x98\xA4\xEB\xB8\x8C \xEB\xB0\x9B\xEA\xB8\xB0"
-               : "Earn stars & orbs in Ranked",
-            15.f, 0.f, kCCTextAlignmentCenter, TextWeight::Bold);
-        head->setAnchorPoint({.5f, .5f});
-        head->setPosition({190.f, 214.f});
-        head->setColor(ccc3(255, 222, 90));
-        m_body->addChild(head);
-        float const half = head->getContentSize().width / 2.f;
-        if (auto* star = loadedFrameSprite("GJ_starsIcon_001.png", "GJ_GameSheet03.plist")) {
-            star->setScale(16.f / std::max(1.f, star->getContentSize().height));
-            star->setPosition({190.f - half - 14.f, 214.f});
-            m_body->addChild(star);
-        }
-        if (auto* orb = loadedFrameSprite("currencyOrbIcon_001.png", "GJ_GameSheet03.plist")) {
-            orb->setScale(17.f / std::max(1.f, orb->getContentSize().height));
-            orb->setPosition({190.f + half + 14.f, 214.f});
-            m_body->addChild(orb);
-        }
-        auto const texts = rules();
-        for (float size : {12.f, 11.f, 10.f, 9.f, 8.f}) {
-            std::vector<CCSprite*> made;
-            float height = 0.f;
-            for (size_t i = 0; i < texts.size(); ++i) {
-                auto* bullet = createSystemText("\xE2\x80\xA2", size, 0.f, kCCTextAlignmentLeft, TextWeight::Bold);
-                bullet->setColor(ccc3(255, 190, 105));
-                bool const warning = i == 2;
-                auto* words = createSystemText(texts[i], size, 322.f, kCCTextAlignmentLeft,
-                                               warning ? TextWeight::Bold : TextWeight::Regular);
-                if (warning) words->setColor(ccc3(255, 140, 100));
-                made.push_back(bullet);
-                made.push_back(words);
-                height += words->getContentSize().height + 4.f;
-            }
-            if (height > 150.f && size > 8.f) continue;
-            float y = 197.f;
-            for (size_t i = 0; i + 1 < made.size(); i += 2) {
-                made[i]->setAnchorPoint({0.f, 1.f});
-                made[i]->setPosition({22.f, y});
-                m_body->addChild(made[i]);
-                made[i + 1]->setAnchorPoint({0.f, 1.f});
-                made[i + 1]->setPosition({34.f, y});
-                m_body->addChild(made[i + 1]);
-                y -= made[i + 1]->getContentSize().height + 4.f;
-            }
-            break;
-        }
-        m_accept->setSprite(acceptSprite(ko));
-        for (auto* item : {m_english, m_korean}) cascadeOpacity(item);
-        m_english->setOpacity(ko ? 130 : 255);
-        m_korean->setOpacity(ko ? 255 : 130);
-    }
-    void language(bool korean) {
-        m_isKorean = korean;
-        Mod::get()->setSavedValue("patch-notes-korean", korean);
-        render();
-    }
-    void english(CCObject*) { language(false); }
-    void korean(CCObject*) { language(true); }
-    void onCancel(CCObject*) { onClose(nullptr); }
-    // 동의 저장 후 팝업을 닫고, 닫은 다음에 콜백을 실행한다.
-    void onAccept(CCObject*) {
-        Mod::get()->setSavedValue("ranked-rewards", true);
-        auto done = std::move(m_enabled);
-        onClose(nullptr);
-        if (done) done();
-    }
-    bool init(std::function<void()> enabled) {
-        if (!Popup::init(380.f, 262.f, "GJ_square02.png")) return false;
-        m_enabled = std::move(enabled);
-        setTitle("Stars & Orbs", "goldFont.fnt", .75f);
-        setID("versus-ranked-rewards"_spr);
-        panel(m_mainLayer, {14.f, 44.f}, {352.f, 158.f}, false);
-        m_body = CCNode::create();
-        m_mainLayer->addChild(m_body, 2);
-        m_english =
-            button(m_buttonMenu, this, menu_selector(RankedRewardsPopup::english), "English", {50.f, 24.f}, .42f);
-        m_korean = button(m_buttonMenu, this, menu_selector(RankedRewardsPopup::korean), "Korean", {118.f, 24.f}, .42f);
-        button(m_buttonMenu, this, menu_selector(RankedRewardsPopup::onCancel), "Cancel", {224.f, 24.f}, .5f,
-               "GJ_button_04.png");
-        m_accept = CCMenuItemSpriteExtra::create(acceptSprite(true), this, menu_selector(RankedRewardsPopup::onAccept));
-        m_accept->setPosition({314.f, 24.f});
-        m_accept->setID("ranked-rewards-accept"_spr);
-        m_buttonMenu->addChild(m_accept);
-        m_isKorean = Mod::get()->getSavedValue<bool>("patch-notes-korean", true);
-        render();
-        return true;
-    }
-
-public:
-    static RankedRewardsPopup* create(std::function<void()> enabled) {
-        auto* result = new RankedRewardsPopup;
-        if (result->init(std::move(enabled))) {
-            result->autorelease();
-            return result;
-        }
-        delete result;
-        return nullptr;
-    }
-};
-
 // Ranked 메인 화면 레이어. 매치 탐색/대전 준비/결과/듀얼 요청 등 RankedState를 받아
 // 화면을 갱신하는 SceneLayer로, Season 1과 Season 2 화면을 모두 담당한다.
 // 티어(band) 테마 배경, 내 카드, 리더보드, 신호(signal), 다운로드 진행 표시 등을
@@ -7528,7 +7620,7 @@ class RankedLayer final : public SceneLayer {
         if (!likes || !date) return;
         std::string likeText = "---", dateText = fmt::format("ID: {}", m_cardMapId);
         bool disliked = false;
-        if (auto* level = cachedLevel(m_cardMapId)) {
+        if (auto* level = mapInfoLevel(m_cardMapId)) {
             int const net = level->m_likes - level->m_dislikes;
             disliked = net < 0;
             likeText = (disliked ? "-" : "") + compactCount(std::abs(net));
@@ -10704,14 +10796,19 @@ class RankedLayer final : public SceneLayer {
             m_s2Ban->apply(match);
             if (match.state != "banning" && !m_s2Ban->revealing()) season2EndBans();
         }
-        if (match.state == "banning" && match.bans) {
+        // v1.2.0: 후보가 오면 바로(밴 정보나 밴 보드를 기다리지 않고) 맵 정보 검색과 미리 받기를 시작한다.
+        if (match.state == "banning" && !match.candidates.empty()) {
             std::string const draw = match.id + "|" + std::to_string(match.selectedAt);
             if (m_s2Prefetched != draw) {
                 season2DropPrefetch();
                 m_s2Prefetched = draw;
+                std::vector<int64_t> ids;
+                for (auto const& level : match.candidates) ids.push_back(level.id);
+                prefetchMapInfo(ids);
             }
             for (auto const& level : match.candidates) {
-                bool const banned = level.id == match.bans->own || level.id == match.bans->opponent;
+                bool const banned =
+                    match.bans && (level.id == match.bans->own || level.id == match.bans->opponent);
                 if (banned && m_s2PrefetchIds.erase(level.id))
                     cancelMapPreparation(level.id);
                 else if (!banned && m_s2PrefetchIds.insert(level.id).second)
@@ -11582,7 +11679,8 @@ void showGroupStandings() {
         return;
     }
     auto const& group = Service::get().group();
-    if (!group || !group->running()) return;
+    // (별·오브 방: 결과 뒤에도 아직 마지막 시도를 하는 좌석이 있는 동안)
+    if (!group || !group->battle || !(group->running() || group->battle->holdActive(Service::get().serverNow()))) return;
     if (auto* scene = CCDirector::sharedDirector()->getRunningScene();
         scene && scene->getChildByID("versus-group-spectate"_spr))
         return;

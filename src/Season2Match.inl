@@ -1629,10 +1629,11 @@ private:
         if (card.lengthClock) card.lengthClock->setPosition({start + clockW / 2.f - 1.5f, card.lengthAt.y});
         card.length->setPosition({start + clockW + textW / 2.f, card.lengthAt.y});
     }
-    // GD에 캐시된 레벨 정보(버전, 업로드 시기, 좋아요 수)가 있으면 카드에 채운다.
+    // 레벨 정보(버전, 업로드 시기, 좋아요 수)가 있으면 카드에 채운다. 레벨을 받기 전에는 검색으로 받은 정보로
+    // 채우고(업로드 시기 없음), 레벨이 오면 업로드 시기까지 다시 채운다.
     void details(Card& card) {
         showLength(card);
-        auto* level = cachedLevel(card.level.id);
+        auto* level = mapInfoLevel(card.level.id);
         if (!level) return;
         int const net = level->m_likes - level->m_dislikes;
         std::string text = fmt::format("ID: {}", card.level.id);
@@ -1866,7 +1867,7 @@ public:
             }
         }
         if ((m_detailsTimer -= dt) <= 0.f) {
-            m_detailsTimer = .5f;
+            m_detailsTimer = .25f;
             for (auto& card : m_cards) details(card);
         }
         if (!m_error.empty() && (m_errorAge += dt) > 3.f) {

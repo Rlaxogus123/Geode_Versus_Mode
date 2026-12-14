@@ -174,6 +174,7 @@ void commitProgress();
 // 별/오브 보상 및 실제 맵 사용 관련 함수 선언.
 bool rankedRewardsWanted();
 std::string realMapRefusal(GJGameLevel* level, std::string const& roomID, std::uint64_t& hash);
+GJGameLevel* savedMapLevel(int levelID);
 std::array<int, 6> rewardStats();
 void showBattleRewards(GJGameLevel* level, std::array<int, 6> const& before, int bestBefore);
 
@@ -367,6 +368,7 @@ public:
     // constructing은 PlayLayer 생성 중, nativeReady는 GD의 setup이 끝났는지.
     bool constructing = false;
     bool nativeReady = false;
+    std::string arrivalError;
     bool redirectQuit = false;
     // 레벨 다운로드/오디오/취소 요청의 진행 상태 플래그들.
     bool downloadPending = false;
@@ -376,9 +378,15 @@ public:
     bool arrivalAcknowledged = false;
     bool cancelPending = false;
     bool musicWatching = false;
-    // realMap은 배틀용 복사본 대신 실제 맵을 쓰는 중인지(보상 기능, 현재 비활성).
+    // realMap은 배틀용 복사본 대신 실제 맵을 쓰는 중인지(별·오브 기능: Ranked + 체크박스).
     bool realMap = false;
     bool realLdm = false;
+    // 진짜 맵의 원래 측정 길이(m_timestamp). Percentage Toggle이 0으로 둔 맵이면 대결 동안만 원래 길이를 쓰고
+    // 끝나면 플레이어의 값으로 되돌린다(percent::prepareLevel이 진짜 맵에도 손대므로).
+    int realTimestamp = 0;
+    // 이 대결에서 안티치트가 치트를 감지했는지(progress::discard). 그러면 남은 플레이(보류 중인 시도, 결과 뒤 free play)의
+    // 클리어와 최고 %는 GD에 남기지 않는다(realMapCheat). 치트를 끄고 이어서 깨도 마찬가지.
+    bool realCheated = false;
     Ref<GJGameLevel> realLevel;
     std::string rewardsNote;
     std::array<int, 6> realStatsBefore{};
@@ -640,6 +648,7 @@ public:
         quitRetry = 0.f;
         arrivalPending = false;
         arrivalAcknowledged = false;
+        arrivalError.clear();
         arrivalTimer = 0.f;
         entryFrames = 0;
         startDeadline = 0;
@@ -796,13 +805,24 @@ public:
         GJGameLevel* battleLevel = nullptr;
         rewardsNote.clear();
         if (rankedRewardsWanted()) {
-            auto const why = realMapRefusal(level.data(), roomID, hash);
+            auto why = realMapRefusal(level.data(), roomID, hash);
+            if (why.empty()) {
+                // 진짜 맵은 GD Saved에 있는 그 레벨 객체여야 한다. 1.0.3부터 Versus는 대결용으로만 받은 맵을 Saved에서
+                // 빼므로, 대결 동안만 Saved에 넣는다(원래 없던 맵이면 대결 뒤 returnScene이 다시 뺀다).
+                versus::borrowSaved(levelID);
+                if (level.data() != savedMapLevel(levelID)) {
+                    why = "the map is not in GD's saved levels";
+                    versus::giveBackSaved(levelID);
+                }
+            }
             if (why.empty()) {
                 realMap = true;
+                realCheated = false;
                 realLevel = level;
                 realStatsBefore = rewardStats();
                 realBestBefore = level->m_normalPercent.value();
                 realLdm = level->m_lowDetailModeToggled;
+                realTimestamp = level->m_timestamp;
                 level->m_lowDetailModeToggled = lowDetail;
                 battleLevel = level.data();
                 rewardsNote = "Stars & orbs ON: the real map - GD records this battle like normal play";
@@ -903,9 +923,16 @@ public:
         s_savedStats.clear();
         if (realMap && realLevel) {
             realLevel->m_lowDetailModeToggled = realLdm;
+            if (realLevel->m_timestamp != realTimestamp) {
+                log::info("Versus stars & orbs: map {}'s measured length back to the player's own ({} -> {})", levelID,
+                          realLevel->m_timestamp, realTimestamp);
+                realLevel->m_timestamp = realTimestamp;
+            }
             showBattleRewards(realLevel.data(), realStatsBefore, realBestBefore);
+            versus::giveBackSaved(levelID);  // (원래 Saved에 없던 맵이면 다시 뺀다)
         }
         realMap = false;
+        realCheated = false;
         realLevel = nullptr;
         auto nativeQuit = redirectQuit;
         auto message = notice;
@@ -1021,8 +1048,11 @@ public:
         if (!arrivalAcknowledged && !arrivalPending && arrivalTimer <= 0.f && !service.busy() && recordIn) {
             arrivalPending = true;
             auto currentGeneration = generation;
-            service.markLoaded(launchID, [this, currentGeneration](bool success, std::string) {
+            service.markLoaded(launchID, [this, currentGeneration](bool success, std::string error) {
                 if (currentGeneration != generation) return;
+                // v1.2.0: 서버가 "로딩 완료"를 받지 않은 이유를 남긴다(1초마다 다시 보내므로 이유가 바뀔 때만).
+                if (!success && error != arrivalError) log::warn("Versus: the server did not take 'loaded': {}", error);
+                arrivalError = success ? std::string() : error;
                 arrivalPending = false;
                 arrivalAcknowledged = arrivalAcknowledged || success;
                 arrivalTimer = 1.f;
@@ -1111,6 +1141,15 @@ void refreshBattleStartMode(PlayLayer* layer) {
 void restoreBattleLevelStats() {
     restoreLevelStats();
 }
+void pauseRealRecords(int levelID) {
+    snapshotLevelStats(levelID);
+    log::info("Versus stars & orbs: spectator mode on the real map - nothing counts in GD, map {}'s record is put back "
+              "afterwards", levelID);
+}
+void resumeRealRecords() {
+    restoreLevelStats();
+    s_savedStats.clear();
+}
 // 로딩이 진행 중이거나, 방의 launch가 이미 이 컨트롤러가 처리한 것과 같은지.
 bool isMatchLaunchActive() {
     if (!LaunchController::peek()) return false;
@@ -1145,10 +1184,13 @@ std::string progressRefusal(GJGameLevel* saved, std::string const& roomID) {
     if (s_lastBattleStripped) return "the map contains start positions (removed for the battle)";
     return {};
 }
-// Ranked에서 실제 맵으로 보상을 받을지(기능 플래그와 사용자 설정 모두 켜져 있어야 함).
+// 실제 맵으로 보상을 받을지(기능 플래그가 켜져 있고, 랭크면 플레이어의 체크박스, 방이면 방의 규칙 - 봇 대결은 아님).
 bool rankedRewardsWanted() {
     if (!versus::progress::kStarsOrbsEnabled) return false;
-    return versus::Service::get().isRankedMatch() && Mod::get()->getSavedValue<bool>("ranked-rewards", false);
+    auto& service = versus::Service::get();
+    if (service.isRankedMatch()) return Mod::get()->getSavedValue<bool>("ranked-rewards", false);
+    auto const& room = service.room();
+    return room && room->rules.starsOrbs && !service.botBattle();
 }
 // 실제 맵으로 플레이할 수 없는 이유를 돌려준다. 가능하면 빈 문자열이며, 그때 Start Pos 없는 데이터의 해시를 hash에 채운다.
 std::string realMapRefusal(GJGameLevel* level, std::string const& roomID, std::uint64_t& hash) {
@@ -1159,7 +1201,9 @@ std::string realMapRefusal(GJGameLevel* level, std::string const& roomID, std::u
     if (room->rules.practice) return "practice rules";
     if (!service.antiCheatEnforced()) return "hacks are allowed";
     if (versus::replay::viewing()) return "a replay";
-    if (!level || level != savedMapLevel(level->m_levelID.value())) return "the map is not in GD's saved levels";
+    if (room->rules.speed != 100) return "the map speed is not 1x";
+    if (!level) return "no map";
+    // (GD Saved에 있는 그 객체인지는 enterLevel이 borrowSaved 뒤에 본다)
     if (level->m_levelType != GJLevelType::Saved) return "not an online level";
     if (level->isPlatformer()) return "a platformer level";
     auto const& original = level->m_levelString;
@@ -1285,10 +1329,15 @@ void playBattleRewards(BattleRewards rewards, int tries) {
             return;
         }
         Ref<CCScene> target(scene);
+        // 시즌 2 랭크 화면으로 돌아왔으면(위쪽 판넬의 VICTORY / 레이팅 막대 연출, 2초) 그 연출이 끝난 뒤에, 판넬 아래쪽
+        // (라운지)에서 보여 준다 - 결과 판넬을 가리지 않게. (시즌 1 화면과 방은 그대로)
+        bool const season2 = scene->getChildByID("ranked-scene"_spr) != nullptr && versus::Service::get().season2();
+        float const delay = season2 ? 3.f : .6f;
         scene->runAction(CCSequence::create(
-            CCDelayTime::create(.6f), CallFuncExt::create([rewards, target] {
+            CCDelayTime::create(delay), CallFuncExt::create([rewards, target, season2] {
                 if (CCDirector::sharedDirector()->getRunningScene() != target.data()) return;
                 auto const size = CCDirector::sharedDirector()->getWinSize();
+                CCPoint const origin{size.width / 2.f, season2 ? size.height * .28f : size.height / 2.f};
                 if (rewards.any()) {
                     auto const shownFrom = rewardStats();
                     target->runAction(CCSequence::create(
@@ -1300,7 +1349,7 @@ void playBattleRewards(BattleRewards rewards, int tries) {
                     auto* layer = CurrencyRewardLayer::create(
                         rewards.orbs, rewards.stars, rewards.moons, rewards.diamonds,
                         rewards.keys > 0 ? CurrencySpriteType::DemonKey : CurrencySpriteType::Icon,
-                        std::max(0, rewards.keys), CurrencySpriteType::Icon, 0, size / 2.f, CurrencyRewardType::Default,
+                        std::max(0, rewards.keys), CurrencySpriteType::Icon, 0, origin, CurrencyRewardType::Default,
                         0.f, 1.f);
                     if (layer) target->addChild(layer, 100000);
                 }
@@ -1499,6 +1548,12 @@ void endCountedPlay(PlayLayer* layer) {
 }
 void discard(std::string const& why, bool onlyOpen) {
     discardProgress(why, onlyOpen);
+    // 별·오브(진짜 맵): 치트가 감지된 대결은 남은 클리어·최고 %를 GD에 남기지 않는다(realMapCheat).
+    auto* launch = LaunchController::peek();
+    if (launch && launch->active() && launch->realMap && !launch->realCheated) {
+        launch->realCheated = true;
+        log::info("Versus stars & orbs: {} - clears and best % of this battle no longer count in GD", why);
+    }
 }
 // 이 레이어가 실제 맵으로 열린 배틀 레이어인지.
 bool realMap(PlayLayer* layer) {
@@ -1742,7 +1797,13 @@ bool battleSafeMode() {
     if (versus::lounge::active()) return true;
     auto* launch = LaunchController::peek();
     if (!launch || !launch->active()) return false;
-    if (launch->realMap) return false;
+    if (launch->realMap) {
+        // 진짜 맵(별·오브)은 GD가 평소처럼 기록한다. 단 관전자 모드(그 안의 라이브 관전 포함)에서는 막는다
+        // (그동안 맵에 직접 쓰인 시도·점프 등은 관전자 모드가 끝날 때 resumeRealRecords가 되돌린다).
+        auto* layer = PlayLayer::get();
+        return layer && launch->belongs(layer) &&
+               (versus::replay::liveWatching(layer) || versus::battle::spectatorMode(layer));
+    }
     if (launch->constructing) return true;
     auto* layer = PlayLayer::get();
     return layer && launch->belongs(layer);
@@ -1750,8 +1811,9 @@ bool battleSafeMode() {
 // 실제 맵에서 치트가 감지된 상태인지.
 bool realMapCheat(GJGameLevel* level) {
     auto* launch = LaunchController::peek();
+    // (치트 감지, 지금 켜진 치트, 관전자 모드: 이 클리어·최고 %는 GD에 남기지 않는다)
     return launch && launch->active() && launch->realMap && level && level == launch->realLevel.data() &&
-           progressCheatActive();
+           (launch->realCheated || progressCheatActive() || battleSafeMode());
 }
 }
 using ProgressKind = ProgressCall::Kind;
