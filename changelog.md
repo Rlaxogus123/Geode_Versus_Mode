@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.2.0 (2026-12-13)
+## v1.2.0 (2026-12-19)
 
 ### Ranked
 - Stars & Orbs (optional): a new box on the Cup Select screen (Ranked Match), between the two cups. With it on, your Ranked battles are played on the real map saved in GD instead of a copy, and GD saves the records and rewards itself like normal play: clearing the map gives you its stars and orbs, and your attempts and best % count. Before it turns on, a notice explains how it works and that it can change your star / orb totals on GD's leaderboards, and you have to press "I Understand". Turning it off needs no confirmation.
