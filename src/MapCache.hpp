@@ -41,15 +41,31 @@ bool mapCached(int64_t levelID, AudioNeed need = AudioNeed::All);
 // prefetch는 미리 받기(건너뛴 오디오를 기억하지 않음), keepSaved는 GD 저장 목록에 남겨 둠.
 void ensureMapCached(int64_t levelID, Done callback, AudioNeed need = AudioNeed::All, bool prefetch = false,
                      bool keepSaved = false);
-// 배틀용으로만 받은 레벨을 GD 저장(Saved) 목록에서 곧 빼도록 예약한다.
+// Versus가 직접 레벨을 받을 때(맵 캐시 밖에서): 받기 직전에 savedBeforeDownload로 GD Saved 목록에 있는 맵인지 보고
+// (목록에 없으면 그때 GD에 남아 있던 그 맵의 기록을 기억해 둔다), 없던 맵이면 받은 뒤 dropFromSaved로 받기 전 상태로
+// 되돌리게 예약한다.
+bool savedBeforeDownload(int64_t levelID);
 void dropFromSaved(int64_t levelID, GJGameLevel* level);
-// 별·오브(진짜 맵으로 하는 대결): 대결 동안만 이 맵을 GD Saved에 둔다(GD가 그 레벨 객체에 기록하도록). 원래 Saved에
-// 있던 맵은 그대로, 없던 맵(Versus가 대결용으로만 받은 맵)은 넣어 두었다가 giveBackSaved가 대결 뒤 다시 뺀다
-// (별·오브·클리어·코인은 GD 통계에 남고, 그 맵의 최고 %·시도 수는 Saved와 함께 남지 않는다).
-void borrowSaved(int64_t levelID);
-void giveBackSaved(int64_t levelID);
-// GD 저장 목록에 있는 레벨인지.
-bool inGdSaved(int64_t levelID);
+// 별·오브(진짜 맵으로 하는 대결)와 GD Saved.
+// GD는 플레이한 맵을 Saved에서 지워도 진행도가 있으면 그 기록을 남겨 두고(레벨 데이터를 비운 객체: Saved 목록에는 안
+// 보인다), 그 맵을 다시 받을 때 기록을 새 객체로 옮긴다(GameLevelManager::deleteLevel / saveLevel). Versus는 이 방식을
+// 그대로 쓴다. 그래서 대결에서 한 플레이의 기록(시도·점프·최고 %·Death Tracker)은 맵이 Saved 목록에 없어도 GD에 남는다.
+// - realMapLevel: 대결에 쓸 레벨 객체. 플레이어가 Saved에 둔 맵이면 GD의 그 객체, 아니면 Versus가 받아 둔 객체.
+// - borrowSaved: 대결 동안 그 맵을 GD Saved에 둔다(GD가 그 레벨 객체에 평소처럼 기록한다). 대결할 레벨을 돌려준다
+//   (못 하면 nullptr).
+// - giveBackSaved: 대결 뒤. 플레이어가 Saved에 두었던 맵은 그대로다. Versus가 올린 맵은 played가 false(출발 전에 취소됨)면
+//   대결 전 상태 그대로 되돌리고, true면 keepPlayedMaps 설정에 따라 Saved에 남기거나 GD의 deleteLevel로 지운다
+//   (플레이어가 GD에서 지울 때와 같다: 진행도가 있으면 기록이 남는다).
+GJGameLevel* realMapLevel(int64_t levelID);
+GJGameLevel* borrowSaved(int64_t levelID);
+void giveBackSaved(int64_t levelID, bool played);
+// "플레이한 맵을 Saved에 남기기" 설정(별·오브 안내창의 체크박스, 기본 꺼짐).
+bool keepPlayedMaps();
+void setKeepPlayedMaps(bool value);
+// GD의 레벨 화면(LevelInfoLayer)에 넘길 레벨. GD가 레벨 목록에서 레벨을 열 때(GameLevelManager::gotoLevelPage)와 같은
+// 기준으로 고른다: GD Saved에 받아 둔 맵이면 그 객체, 아니면 데이터가 없는 "검색 결과" 종류의 레벨(GD가 화면을 열면서
+// 받는다). Versus가 방금 받아 곧 목록에서 내리려던 맵이면 내리지 않고 그 객체를 넘긴다. ID가 int 범위 밖이면 nullptr.
+GJGameLevel* levelForGdPage(int64_t levelID, std::string const& name);
 // 해당 맵의 준비 작업(대기열 포함)을 취소한다.
 void cancelMapPreparation(int64_t levelID);
 // 현재 방의 선택된 맵에서 남은 음악/효과음을 건너뛴다. 레벨 데이터는 계속 받는다.

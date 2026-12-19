@@ -12,6 +12,7 @@
 #include <Geode/binding/GameLevelManager.hpp>
 #include <Geode/binding/GameStatsManager.hpp>
 #include <Geode/binding/GJEffectManager.hpp>
+#include <Geode/binding/GJGameLevel.hpp>
 #include <Geode/binding/LevelTools.hpp>
 #include <Geode/binding/MusicDownloadManager.hpp>
 #include <Geode/binding/PlayLayer.hpp>
@@ -101,6 +102,76 @@ void storePendingUserCoin(GameStatsManager* stats, char const* key) {
 #else
     stats->storePendingUserCoin(key);
 #endif
+}
+
+// GD 2.2091의 Death Tracker가 레벨에 쓰는 값. GD가 레벨을 다시 받을 때 옛 객체에서 새 객체로 옮기는
+// (GameLevelManager::saveLevel) 기록 가운데 플레이가 바꾸는 것들이다: 시도를 시작할 때 세션(rollSession)과 연습 시도 수,
+// 사망 때 분포 / 순서 / 플레이 시간, 클리어 때 클리어 횟수. 사망 위치(m_deathMarkers)는 DeathCellScope가 맡는다.
+struct TrackerRecords {
+    int practiceAttempts = 0, formatVersion = 0;
+    std::string deathsPerPercent, startPosDeathCounts, currentSessionAttempts, startPosAttemptHistory;
+    int firstPlayedUnix = 0, lastExitedUnix = 0, sessionPlayTime = 0, totalPlayTime = 0, completions = 0;
+    std::string sessionLog, compressedSessionLog;
+    bool sessionLogDirty = false, pendingUpload = false;
+};
+std::shared_ptr<TrackerRecords const> keepTrackerRecords(GJGameLevel* level) {
+    if (!level) return nullptr;
+    auto kept = std::make_shared<TrackerRecords>();
+    kept->practiceAttempts = level->m_practiceAttempts;
+    kept->formatVersion = level->m_deathTrackerFormatVersion;
+    kept->deathsPerPercent = level->m_deathsPerPercent;
+    kept->startPosDeathCounts = level->m_startPosDeathCounts;
+    kept->currentSessionAttempts = level->m_currentSessionAttempts;
+    kept->startPosAttemptHistory = level->m_startPosAttemptHistory;
+    kept->firstPlayedUnix = level->m_firstPlayedUnix;
+    kept->lastExitedUnix = level->m_lastExitedUnix;
+    kept->sessionPlayTime = level->m_sessionPlayTime;
+    kept->totalPlayTime = level->m_totalPlayTime;
+    kept->completions = level->m_completions;
+    kept->sessionLog = level->m_sessionLog;
+    kept->compressedSessionLog = level->m_compressedSessionLog;
+    kept->sessionLogDirty = level->m_sessionLogDirty;
+    kept->pendingUpload = level->m_deathDataPendingUpload;
+    return kept;
+}
+void restoreTrackerRecords(GJGameLevel* level, TrackerRecords const& kept) {
+    if (!level) return;
+    level->m_practiceAttempts = kept.practiceAttempts;
+    level->m_deathTrackerFormatVersion = kept.formatVersion;
+    level->m_deathsPerPercent = kept.deathsPerPercent;
+    level->m_startPosDeathCounts = kept.startPosDeathCounts;
+    level->m_currentSessionAttempts = kept.currentSessionAttempts;
+    level->m_startPosAttemptHistory = kept.startPosAttemptHistory;
+    level->m_firstPlayedUnix = kept.firstPlayedUnix;
+    level->m_lastExitedUnix = kept.lastExitedUnix;
+    level->m_sessionPlayTime = kept.sessionPlayTime;
+    level->m_totalPlayTime = kept.totalPlayTime;
+    level->m_completions = kept.completions;
+    level->m_sessionLog = kept.sessionLog;
+    level->m_compressedSessionLog = kept.compressedSessionLog;
+    level->m_sessionLogDirty = kept.sessionLogDirty;
+    level->m_deathDataPendingUpload = kept.pendingUpload;
+}
+// 사망 위치 목록(PlayLayer::m_unkDtBump: 위치 x, y, 횟수, 퍼센트가 네 칸씩)과 "레벨에 쓸 것이 있다" 표시.
+// GD의 dtBumpCell이 사망마다 여기에 넣고, dtFlushCells가 표시가 켜져 있으면 목록 전체를 레벨의 m_deathMarkers로 쓴다.
+namespace {
+struct DeathCells {
+    std::vector<int> cells;
+    bool dirty = false;
+};
+}
+DeathCellScope::DeathCellScope(PlayLayer* layer) : m_layer(layer) {
+    if (!layer) return;
+    auto kept = std::make_shared<DeathCells>();
+    kept->cells = layer->m_unkDtBump;
+    kept->dirty = layer->m_unkDtBumpBool;
+    m_kept = std::move(kept);
+}
+DeathCellScope::~DeathCellScope() {
+    if (!m_layer || !m_kept) return;
+    auto const& kept = *static_cast<DeathCells const*>(m_kept.get());
+    m_layer->m_unkDtBump = kept.cells;
+    m_layer->m_unkDtBumpBool = kept.dirty;
 }
 
 // GJEffectManager::getColorAction. iOS에는 주소가 없어서 이미 만들어진 색 채널만 읽는다(없으면 nullptr).

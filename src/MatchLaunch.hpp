@@ -26,10 +26,10 @@ void snapshotBattleLevelStats(int levelID);
 void refreshBattleStartMode(PlayLayer* layer);
 // 저장해 둔 레벨 통계를 복원한다.
 void restoreBattleLevelStats();
-// 별·오브(진짜 맵) 대결의 관전자 모드(free play, 그 안의 라이브 관전 포함): 들어갈 때 맵 기록을 저장해 두고
-// (pauseRealRecords), 끝날 때 되돌린 뒤 잊는다(resumeRealRecords). 그 사이 GD 통계·보상·최고 % 변경은 battleSafeMode가 막는다.
-void pauseRealRecords(int levelID);
-void resumeRealRecords();
+// 별·오브(진짜 맵) 대결의 기록을 멈춘다(관전자 모드에 들어갈 때 등). 그때의 맵 기록을 보관해 두고, 그 뒤로는 그 PlayLayer가
+// 끝날 때까지 GD 통계·보상·최고 % 변경을 막으며(battleSafeMode), 나갈 때 맵 기록을 멈춘 때의 값으로 되돌린다.
+// 한번 멈추면 그 대결에서는 다시 켜지 않는다. 진짜 맵 대결이 아니거나 이미 멈췄으면 아무것도 하지 않는다.
+void pauseRealRecords(char const* why);
 }
 // 배틀 플레이가 GD 진행 기록에 반영되는 방식을 다루는 함수.
 namespace versus::progress {

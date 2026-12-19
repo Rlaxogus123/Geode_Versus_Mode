@@ -171,16 +171,7 @@ class LiveMatchesPopup final : public ::versus::DeferredPopup {
         if (index < 0 || index >= static_cast<int>(m_matches.size())) return;
         openLevel(m_matches[index].level);
     }
-    void openLevel(LevelInfo const& info) {
-        if (info.id <= 0 || info.id > std::numeric_limits<int>::max()) return;
-        auto* level = GJGameLevel::create();
-        level->m_levelID = static_cast<int>(info.id);
-        level->m_levelName = info.name;
-        level->m_levelType = GJLevelType::Saved;
-        lounge::release();
-        if (auto* scene = LevelInfoLayer::scene(level, false))
-            CCDirector::sharedDirector()->pushScene(CCTransitionFade::create(.2f, scene));
-    }
+    void openLevel(LevelInfo const& info) { mapvotes::openMapPage(info.id, info.name); }
     void playMap(int index) {
         if (index < 0 || index >= static_cast<int>(m_matches.size())) return;
         playLevel(m_matches[index].level);

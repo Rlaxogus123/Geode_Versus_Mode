@@ -2042,6 +2042,52 @@ void markTokenFresh() {
     s.expires = Clock::now() + kTokenUsable;
     s.refreshAt = Clock::now() + kTokenRefreshAfter;
 }
+// Firebase가 로그인 요청(익명 가입, refresh, 커스텀 토큰)을 거절하며 알려 준 사유 코드. 사유는 본문의
+// error.message에 있다: "USER_NOT_FOUND"처럼 코드만 오거나 "TOO_MANY_ATTEMPTS_TRY_LATER : ..."처럼 뒤에 설명이
+// 붙는다. API 키가 틀리면 코드 없이 문장만 오므로 API_KEY_INVALID로 읽고, 그 밖에는 error.status를 쓴다.
+// Firebase의 답이 아니면(연결 실패, 다른 모양의 본문) 빈 문자열.
+std::string firebaseReason(Json const& body) {
+    if (!body.isObject() || !body["error"].isObject()) return {};
+    auto const& error = body["error"];
+    auto const message = stringAt(error, "message");
+    size_t end = 0;
+    while (end < message.size() && ((message[end] >= 'A' && message[end] <= 'Z') ||
+                                    (message[end] >= '0' && message[end] <= '9') || message[end] == '_'))
+        ++end;
+    bool const ended = end == message.size() || message[end] == ' ' || message[end] == ':';
+    if (ended && message.find('_') < end) return message.substr(0, std::min<size_t>(end, 40));
+    if (message.find("API key") != std::string::npos) return "API_KEY_INVALID";
+    return stringAt(error, "status").substr(0, 40);
+}
+// 저장해 둔 로그인(refresh token)을 Firebase가 더는 받지 않는다는 답인지: 계정이 지워졌거나(USER_NOT_FOUND),
+// 로그인이 무효가 됐거나(TOKEN_EXPIRED), 토큰이 깨졌거나 이 프로젝트 것이 아닐 때. 다시 보내도 같은 답이 온다.
+bool savedSignInGone(std::string_view reason) {
+    return reason == "USER_NOT_FOUND" || reason == "TOKEN_EXPIRED" || reason == "INVALID_REFRESH_TOKEN" ||
+           reason == "PROJECT_NUMBER_MISMATCH";
+}
+// 로그인 실패를 플레이어에게 보여 줄 문구로 바꾼다. code는 HTTP 상태(연결 자체가 안 되면 0 이하), reason은
+// firebaseReason. 예전에는 어떤 실패든 "Web API key / Anonymous authentication" 안내 하나여서, 인터넷이 잠깐
+// 끊긴 플레이어도 Firebase 설정을 하라는 말을 봤다. 사유마다 문구를 달리해 제보만 보고도 원인을 가릴 수 있게 한다.
+// ownKey: 설정에서 API 키를 바꿔 쓰는 중인지(프로젝트 설정 문제를 스스로 고칠 수 있는 사람인지).
+std::string signInError(int code, std::string const& reason, bool ownKey) {
+    if (reason == "USER_DISABLED") return "This Versus account has been disabled.";
+    if (code == 429 || reason == "TOO_MANY_ATTEMPTS_TRY_LATER" || reason == "QUOTA_EXCEEDED" ||
+        reason == "RESOURCE_EXHAUSTED")
+        return "Sign-in is busy right now. Try again in a few minutes.";
+    if (code <= 0 || code >= 500 || reason.empty())
+        return fmt::format("Unable to reach the sign-in server. Check your connection and retry. ({})", code);
+    auto const unavailable = fmt::format("Versus sign-in is unavailable right now. Try again later. ({})", reason);
+    if (reason == "API_KEY_INVALID" || reason == "PERMISSION_DENIED")
+        return ownKey ? "Firebase refused the Server API Key. Reset it in the Versus mod settings." : unavailable;
+    if (reason == "OPERATION_NOT_ALLOWED" || reason == "ADMIN_ONLY_OPERATION" || reason == "CONFIGURATION_NOT_FOUND")
+        return ownKey ? "This Firebase project has Anonymous authentication turned off." : unavailable;
+    return fmt::format("Sign-in failed ({}). Reopen Versus to retry.", reason);
+}
+// 실패한 로그인 응답을 로그에 남기고(상태와 사유만, 토큰은 남기지 않는다) 보여 줄 문구를 돌려준다.
+std::string signInFailure(char const* what, web::WebResponse const& response, std::string const& reason) {
+    log::warn("Versus: {} failed (HTTP {}{}{})", what, response.code(), reason.empty() ? "" : ", ", reason);
+    return signInError(response.code(), reason, configuredApiKey() != firebase_config::WEB_API_KEY);
+}
 // 서버가 준 커스텀 토큰으로 Firebase에 로그인해 이 GD 계정의 기존 Versus 신원으로 전환한다.
 void signInAs(std::string customToken, std::string uid) {
     if (customToken.empty() || uid.empty()) {
@@ -2067,7 +2113,9 @@ void signInAs(std::string customToken, std::string uid) {
                          response.ok() && parsed ? stringAt(parsed.unwrap(), "refreshToken") : std::string();
                      if (token.empty() || refresh.empty()) {
                          s.token.clear();
-                         finishAuthentication(false, "Account sign-in failed. Reopen Versus to retry.");
+                         auto const reason = parsed ? firebaseReason(parsed.unwrap()) : std::string();
+                         finishAuthentication(false, response.ok() ? "Account sign-in failed. Reopen Versus to retry."
+                                                                   : signInFailure("account sign-in", response, reason));
                          return;
                      }
                      s.profile.uid = uid;
@@ -2217,7 +2265,7 @@ void syncAccount(std::string argonToken, std::string argonError, bool argonFresh
 void authenticate(std::string key, bool refresh) {
     auto request = web::WebRequest();
     request.timeout(versus::compat::requestTimeout(10));
-    request.param("key", std::move(key));
+    request.param("key", key);
     auto body = Json::object();
     std::string url;
     if (refresh) {
@@ -2230,12 +2278,23 @@ void authenticate(std::string key, bool refresh) {
         request.header("Content-Type", "application/json");
         request.bodyString(body.dump());
     }
-    async::spawn(request.post(url), [refresh](web::WebResponse response) {
+    async::spawn(request.post(url), [refresh, key = std::move(key)](web::WebResponse response) {
         syncServerClock(response);
         auto parsed = response.json();
         if (!response.ok() || !parsed) {
-            finishAuthentication(false,
-                                 "Firebase sign-in failed. Check the Web API key and enable Anonymous authentication.");
+            auto const reason = parsed ? firebaseReason(parsed.unwrap()) : std::string();
+            auto error = signInFailure(refresh ? "sign-in refresh" : "sign-in", response, reason);
+            if (refresh && savedSignInGone(reason)) {
+                // 저장해 둔 로그인을 Firebase가 더는 받지 않는다. 다시 보내도 같은 답이라, 예전에는 모드 저장값을 지우기
+                // 전까지 이 기기에서 영영 로그인하지 못했다. 새 기기처럼 익명 로그인부터 다시 한다: 이 GD 계정의 Versus
+                // 기록은 그다음 계정 동기화(account/sync의 switch)가 되찾아 준다.
+                log::info("Versus: the saved sign-in no longer works; signing in again like a new device");
+                state().refreshToken.clear();
+                forgetSavedRefreshToken();
+                authenticate(key, false);
+                return;
+            }
+            finishAuthentication(false, std::move(error));
             return;
         }
         auto const body = parsed.unwrap();

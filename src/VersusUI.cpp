@@ -2544,16 +2544,7 @@ class MatchDetailPopup : public ::versus::DeferredPopup {
         Notification::create("Level ID copied", NotificationIcon::Success)->show();
     }
     // 레벨 정보 화면(LevelInfoLayer)으로 이동해 맵을 본다. 로비 씬은 먼저 해제한다.
-    void onView(CCObject*) {
-        if (m_match.levelId <= 0 || m_match.levelId > std::numeric_limits<int>::max()) return;
-        auto* level = GJGameLevel::create();
-        level->m_levelID = static_cast<int>(m_match.levelId);
-        level->m_levelName = m_match.levelName;
-        level->m_levelType = GJLevelType::Saved;
-        lounge::release();
-        auto* scene = LevelInfoLayer::scene(level, false);
-        if (scene) CCDirector::sharedDirector()->pushScene(CCTransitionFade::create(.2f, scene));
-    }
+    void onView(CCObject*) { mapvotes::openMapPage(m_match.levelId, m_match.levelName); }
 
 public:
     static MatchDetailPopup* create(MatchRecord match, std::function<void(int64_t, int)> onVoted = nullptr) {
@@ -3538,11 +3529,14 @@ void rulesAutoText(CCNode* holder, std::string const& text, ccColor3B color) {
 // 별/오브 획득 기능을 켤 때 보여 주는 동의 팝업(랭크: 체크박스, 방: 방장의 규칙 상자).
 // 대전이 실제 GD 저장 맵으로 진행되어 별/오브 합계에 영향을 줄 수 있음을 알리고, "이해합니다"를 누르면
 // (랭크면 ranked-rewards 설정을 저장한 뒤) 콜백을 호출한다.
+// 안내 아래의 상자는 "플레이한 맵을 GD Saved에 남기기"(기본 꺼짐, keepPlayedMaps): 누르는 즉시 저장되는 개인 설정이다
+// (랭크와 방에 함께 쓰이고, "이해합니다" / Cancel과 상관없다).
 class RankedRewardsPopup final : public ::versus::DeferredPopup {
     std::function<void()> m_enabled;
     bool m_isKorean = true;
     CCNode* m_body = nullptr;
     CCMenuItemSpriteExtra *m_english = nullptr, *m_korean = nullptr, *m_accept = nullptr;
+    CCMenuItemToggler* m_keep = nullptr;
     int m_kind = 0;  // 0 랭크, 1 1:1 방, 2 그룹 방
     // 안내 문구(세 번째는 경고라 render에서 강조 표시한다). 1.2.0: 결과가 나와도 시도 중이면 그 시도가 끝날 때까지 결과
     // 창이 안 뜬다(보류), 관전자 모드의 플레이는 반영되지 않는다. 방이면 첫 줄이 그 방의 것, 그룹 방은 모두의 마지막
@@ -3594,34 +3588,34 @@ class RankedRewardsPopup final : public ::versus::DeferredPopup {
                                                  : (ko ? "\xEB\x9E\xAD\xED\x81\xAC\xEC\x97\x90\xEC\x84\x9C \xEB\xB3\x84\xEA\xB3\xBC \xEC\x98\xA4\xEB\xB8\x8C \xEB\xB0\x9B\xEA\xB8\xB0" : "Earn stars & orbs in Ranked"),
                                       15.f, 0.f, kCCTextAlignmentCenter, TextWeight::Bold);
         head->setAnchorPoint({.5f, .5f});
-        head->setPosition({190.f, kHeadY});
+        head->setPosition({kPopupWidth / 2.f, kHeadY});
         head->setColor(ccc3(255, 222, 90));
         m_body->addChild(head);
         float const half = head->getContentSize().width / 2.f;
         if (auto* star = loadedFrameSprite("GJ_starsIcon_001.png", "GJ_GameSheet03.plist")) {
             star->setScale(16.f / std::max(1.f, star->getContentSize().height));
-            star->setPosition({190.f - half - 14.f, kHeadY});
+            star->setPosition({kPopupWidth / 2.f - half - 14.f, kHeadY});
             m_body->addChild(star);
         }
         if (auto* orb = loadedFrameSprite("currencyOrbIcon_001.png", "GJ_GameSheet03.plist")) {
             orb->setScale(17.f / std::max(1.f, orb->getContentSize().height));
-            orb->setPosition({190.f + half + 14.f, kHeadY});
+            orb->setPosition({kPopupWidth / 2.f + half + 14.f, kHeadY});
             m_body->addChild(orb);
         }
         auto const texts = rules();
-        for (float size : {12.f, 11.f, 10.f, 9.f, 8.f}) {
+        for (float size : {12.f, 11.f, 10.f, 9.5f, 9.f, 8.5f, 8.f}) {
             std::vector<CCSprite*> made;
             float height = 0.f;
             for (size_t i = 0; i < texts.size(); ++i) {
                 auto* bullet = createSystemText("\xE2\x80\xA2", size, 0.f, kCCTextAlignmentLeft, TextWeight::Bold);
                 bullet->setColor(ccc3(255, 190, 105));
                 bool const warning = i == 2;
-                auto* words = createSystemText(texts[i], size, 322.f, kCCTextAlignmentLeft,
+                auto* words = createSystemText(texts[i], size, kPopupWidth - 58.f, kCCTextAlignmentLeft,
                                                warning ? TextWeight::Bold : TextWeight::Regular);
                 if (warning) words->setColor(ccc3(255, 140, 100));
                 made.push_back(bullet);
                 made.push_back(words);
-                height += words->getContentSize().height + 4.f;
+                height += words->getContentSize().height + 3.f;
             }
             if (height > kTextHeight && size > 8.f) continue;
             float y = kTextTop;
@@ -3632,10 +3626,26 @@ class RankedRewardsPopup final : public ::versus::DeferredPopup {
                 made[i + 1]->setAnchorPoint({0.f, 1.f});
                 made[i + 1]->setPosition({34.f, y});
                 m_body->addChild(made[i + 1]);
-                y -= made[i + 1]->getContentSize().height + 4.f;
+                y -= made[i + 1]->getContentSize().height + 3.f;
             }
             break;
         }
+        // "Saved에 남기기" 상자의 글자(상자 오른쪽, 두 줄): 이름과, 꺼 두면 어떻게 되는지.
+        auto* keepName = createSystemText(
+            ko ? "\xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xED\x95\x9C \xEB\xA7\xB5\xEC\x9D\x84 GD Saved\xEC\x97\x90 \xEB\x82\xA8\xEA\xB8\xB0\xEA\xB8\xB0"
+               : "Keep the maps I play in GD's Saved levels",
+            11.f, 0.f, kCCTextAlignmentLeft, TextWeight::Bold);
+        keepName->setAnchorPoint({0.f, .5f});
+        keepName->setPosition({kKeepX + 15.f, kKeepY + 6.f});
+        m_body->addChild(keepName);
+        auto* keepHint = createSystemText(
+            ko ? "\xEA\xBA\xBC \xEB\x91\x90\xEB\xA9\xB4 Saved \xEB\xAA\xA9\xEB\xA1\x9D\xEC\x97\x90\xEB\x8A\x94 \xEB\x82\xA8\xEC\xA7\x80 \xEC\x95\x8A\xEA\xB3\xA0, \xEA\xB8\xB0\xEB\xA1\x9D\xEB\xA7\x8C GD\xEC\x97\x90 \xEB\x82\xA8\xEC\x8A\xB5\xEB\x8B\x88\xEB\x8B\xA4."
+               : "Off: not left in the Saved list - only your records stay in GD.",
+            9.f, 0.f, kCCTextAlignmentLeft, TextWeight::Regular);
+        keepHint->setAnchorPoint({0.f, .5f});
+        keepHint->setPosition({kKeepX + 15.f, kKeepY - 7.f});
+        keepHint->setColor(ccc3(190, 205, 225));
+        m_body->addChild(keepHint);
         m_accept->setSprite(acceptSprite(ko));
         for (auto* item : {m_english, m_korean}) cascadeOpacity(item);
         m_english->setOpacity(ko ? 130 : 255);
@@ -3656,24 +3666,35 @@ class RankedRewardsPopup final : public ::versus::DeferredPopup {
         onClose(nullptr);
         if (done) done();
     }
-    // 팝업 크기와 안내 문구 영역(1.2.0: 줄이 늘어 262 -> 300).
-    static constexpr float kPopupHeight = 300.f, kHeadY = 252.f, kTextTop = 235.f, kTextHeight = 188.f;
+    // "Saved에 남기기" 상자: 누르는 즉시 저장한다(GD는 이 함수가 끝난 뒤 상자 모양을 뒤집는다).
+    void onKeep(CCObject*) {
+        if (m_keep) setKeepPlayedMaps(!m_keep->isToggled());
+    }
+    // 팝업 크기와 안내 문구 영역(1.2.0: 줄이 늘어 262 -> 300, 그리고 "Saved에 남기기" 상자 줄이 들어가면서 안내 영역이
+    // 낮아진 만큼 폭을 380 -> 440으로 넓혔다 - 화면 높이 320을 넘길 수 없어서). kKeepX / kKeepY: 그 상자의 자리.
+    static constexpr float kPopupWidth = 440.f, kPopupHeight = 300.f, kHeadY = 252.f, kTextTop = 237.f,
+                           kTextHeight = 160.f, kKeepX = 30.f, kKeepY = 59.f;
     bool init(std::function<void()> enabled, int kind) {
-        if (!Popup::init(380.f, kPopupHeight, "GJ_square02.png")) return false;
+        if (!Popup::init(kPopupWidth, kPopupHeight, "GJ_square02.png")) return false;
         m_enabled = std::move(enabled);
         m_kind = kind;
         setTitle("Stars & Orbs", "goldFont.fnt", .75f);
         setID("versus-ranked-rewards"_spr);
-        panel(m_mainLayer, {14.f, 44.f}, {352.f, 196.f}, false);
+        panel(m_mainLayer, {14.f, 74.f}, {kPopupWidth - 28.f, 166.f}, false);
         m_body = CCNode::create();
         m_mainLayer->addChild(m_body, 2);
+        m_keep = CCMenuItemToggler::createWithStandardSprites(this, menu_selector(RankedRewardsPopup::onKeep), .5f);
+        m_keep->setID("ranked-rewards-keep-saved"_spr);
+        m_keep->setPosition({kKeepX, kKeepY});
+        m_keep->toggle(keepPlayedMaps());
+        m_buttonMenu->addChild(m_keep);
         m_english =
             button(m_buttonMenu, this, menu_selector(RankedRewardsPopup::english), "English", {50.f, 24.f}, .42f);
         m_korean = button(m_buttonMenu, this, menu_selector(RankedRewardsPopup::korean), "Korean", {118.f, 24.f}, .42f);
-        button(m_buttonMenu, this, menu_selector(RankedRewardsPopup::onCancel), "Cancel", {224.f, 24.f}, .5f,
-               "GJ_button_04.png");
+        button(m_buttonMenu, this, menu_selector(RankedRewardsPopup::onCancel), "Cancel", {kPopupWidth - 156.f, 24.f},
+               .5f, "GJ_button_04.png");
         m_accept = CCMenuItemSpriteExtra::create(acceptSprite(true), this, menu_selector(RankedRewardsPopup::onAccept));
-        m_accept->setPosition({314.f, 24.f});
+        m_accept->setPosition({kPopupWidth - 66.f, 24.f});
         m_accept->setID("ranked-rewards-accept"_spr);
         m_buttonMenu->addChild(m_accept);
         m_isKorean = Mod::get()->getSavedValue<bool>("patch-notes-korean", true);
@@ -10275,7 +10296,7 @@ class RankedLayer final : public SceneLayer {
             m_s2Decor->setID("season2-lounge-aura"_spr);
             lounge::setDecor(m_s2Lounge, m_s2Decor);
             m_plaza = PlazaCrowd::create(m_s2Lounge);
-            if (m_plaza) lounge::setCrowd(m_s2Lounge, m_plaza);
+            if (m_plaza) lounge::setCrowd(m_s2Lounge, m_plaza, m_plaza->top());
             m_s2Billboard = Season2Billboard::create();
             if (m_s2Billboard) lounge::setBillboard(m_s2Lounge, m_s2Billboard);
             buildSeason2Emotes();

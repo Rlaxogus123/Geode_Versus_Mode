@@ -58,13 +58,11 @@ inline void sitOn(CCNode* node, float bottom) {
     if (std::isfinite(low) && low < std::numeric_limits<float>::max() / 2.f)
         node->setPositionY(node->getPositionY() + bottom - low);
 }
-// 레벨 ID로 레벨 정보 화면(LevelInfoLayer)을 연다. 로비(lounge)를 먼저 정리한 뒤 씬을 푸시한다.
+// 레벨 ID로 GD의 레벨 정보 화면(LevelInfoLayer)을 연다(History의 View Map, Live의 맵 이름, 맵 평가 목록).
+// 로비(lounge)를 먼저 정리한 뒤 씬을 푸시한다. 넘길 레벨은 levelForGdPage가 GD와 같은 기준으로 고른다.
 inline void openMapPage(int64_t id, std::string const& name) {
-    if (id <= 0 || id > std::numeric_limits<int>::max()) return;
-    auto* level = GJGameLevel::create();
-    level->m_levelID = static_cast<int>(id);
-    level->m_levelName = name;
-    level->m_levelType = GJLevelType::Saved;
+    auto* level = versus::levelForGdPage(id, name);
+    if (!level) return;
     lounge::release();
     if (auto* scene = LevelInfoLayer::scene(level, false))
         CCDirector::sharedDirector()->pushScene(CCTransitionFade::create(.2f, scene));

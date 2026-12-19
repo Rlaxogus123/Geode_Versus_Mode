@@ -146,6 +146,9 @@ constexpr int kAuraZ = kMeZ - 1;
 constexpr int kShadowZ = kMeZ - 2;
 constexpr int kBillboardZ = kMeZ - 10;
 constexpr int kCrowdHostZ = 10;
+// 군중의 말풍선 층: 레벨 안에서는 내 아이콘(kMeZ)보다도 위, 호스트 위에서는 배지(20)보다 위.
+constexpr int kBubbleZ = kMeZ + 10;
+constexpr int kBubbleHostZ = 21;
 constexpr float kShadowSize = 96.f;
 constexpr GLubyte kShadowOpacity = 255;
 constexpr GLubyte kShadowBoost = 64;
@@ -374,7 +377,7 @@ public:
         }
         if (m_downloadPending || versus::gdnet::active(versus::gdnet::downloadKey(m_levelID))) return;
         m_downloadPending = true;
-        m_wasSaved = versus::inGdSaved(m_levelID);
+        m_wasSaved = versus::savedBeforeDownload(m_levelID);
         if (!versus::gdnet::download(m_levelID, this)) m_downloadPending = false;
     }
 };
@@ -585,6 +588,7 @@ class Host final : public CCLayer {
     bool m_failed = false, m_leaving = false, m_frozen = false;
     Ref<CCNode> m_badge;
     Ref<CCNode> m_crowd;
+    Ref<CCNode> m_crowdTop;
     int m_crowdBuild = -1;
     std::optional<int> m_crowdZ;
     Ref<CCNode> m_decor;
@@ -845,6 +849,14 @@ class Host final : public CCLayer {
             parent->addChild(m_crowd, z);
         } else if (m_crowd->getZOrder() != z)
             parent->reorderChild(m_crowd, z);
+        // 말풍선 층은 군중과 같은 부모의 맨 위에: 군중은 구조물(T2 이상)에 가려져도 말풍선은 가려지지 않는다.
+        if (!m_crowdTop) return;
+        int const topZ = m_crowdZ ? kBubbleZ : kBubbleHostZ;
+        if (m_crowdTop->getParent() != parent) {
+            m_crowdTop->removeFromParentAndCleanup(false);
+            parent->addChild(m_crowdTop, topZ);
+        } else if (m_crowdTop->getZOrder() != topZ)
+            parent->reorderChild(m_crowdTop, topZ);
     }
     // 장면을 정지 / 재개한다. 정지할 때 입력을 모두 놓고 PlayLayer 스케줄러를 멈춘다.
     void freeze(PlayLayer* play, bool frozen) {
@@ -935,6 +947,7 @@ public:
         if (m_billboard) m_billboard->removeFromParentAndCleanup(false);
         if (m_shadow) m_shadow->removeFromParentAndCleanup(false);
         if (m_crowd) m_crowd->removeFromParentAndCleanup(false);
+        if (m_crowdTop) m_crowdTop->removeFromParentAndCleanup(false);
         m_billboardBuild = -1;
         m_billboardAt.reset();
         m_crowdBuild = -1;
@@ -994,12 +1007,15 @@ public:
         m_billboardAt.reset();
         if (board) board->removeFromParent();
     }
-    void setCrowd(CCNode* crowd) {
-        if (m_crowd == crowd) return;
+    void setCrowd(CCNode* crowd, CCNode* top) {
+        if (m_crowd == crowd && m_crowdTop == top) return;
         if (m_crowd) m_crowd->removeFromParent();
+        if (m_crowdTop) m_crowdTop->removeFromParent();
         m_crowd = crowd;
+        m_crowdTop = top;
         m_crowdBuild = -1;
         if (crowd) crowd->removeFromParent();
+        if (top) top->removeFromParent();
     }
     bool crowdInLevel() const { return m_crowd && m_crowd->getParent() && m_crowd->getParent() != this; }
     // 조작 가능한 내 아이콘 (장면이 정지되었거나 죽었으면 nullptr)과 그 위치 / 회전 / 방향.
@@ -1381,8 +1397,8 @@ void setBadge(CCNode* host, CCNode* badge) {
 void setDecor(CCNode* host, CCNode* decor) {
     if (auto* lounge = typeinfo_cast<Host*>(host)) lounge->setDecor(decor);
 }
-void setCrowd(CCNode* host, CCNode* crowd) {
-    if (auto* lounge = typeinfo_cast<Host*>(host)) lounge->setCrowd(crowd);
+void setCrowd(CCNode* host, CCNode* crowd, CCNode* top) {
+    if (auto* lounge = typeinfo_cast<Host*>(host)) lounge->setCrowd(crowd, top);
 }
 void setBillboard(CCNode* host, CCNode* board) {
     if (auto* lounge = typeinfo_cast<Host*>(host)) lounge->setBillboard(board);

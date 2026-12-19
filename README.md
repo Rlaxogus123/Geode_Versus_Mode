@@ -15,6 +15,13 @@ and put it in Geometry Dash's Geode mods folder (`geode/mods`). Each file works 
 
 On 2.2091 Versus also needs the Argon mod: install it from Geode's mod list when Geode says Versus is missing a dependency.
 
+Keep only one Versus file in that folder. Geode reads one file per mod: if a second file of Versus is there (an older
+`tipp7.versus.geode`, the file for the other Geometry Dash version, the installer, a copy with another name), Geode lists
+the extra one as "Outdated (Geode 1.0.0)" whatever Geode you have, and the one it loads may be the old one. Delete the
+other `tipp7.versus*.geode` files before you copy the new one, or use the install-from-file button in Geode's mod list,
+which replaces the old file. A file for the wrong Geometry Dash version is listed as "Outdated (GD 2.2081)" (or
+"2.2091"): take the other file from the table.
+
 ## Repository layout
 
 | Path | Contents |

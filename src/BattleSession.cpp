@@ -448,9 +448,6 @@ public:
     int holdPercent = 0;
     std::string holdWaitCaption;  // 방: 다른 좌석의 마지막 시도를 기다리는 동안의 상태 문구
     std::string holdHow;          // 보류 중이던 시도가 끝난 방식(죽음, 클리어, 재시작, 시간 한도)
-    // 별·오브: 관전자 모드(free play)에서는 GD 기록을 멈췄다(맵 기록을 저장해 두고 끝날 때 되돌린다).
-    bool realPaused = false;
-    int64_t mapID = 0;
 
     inline static Session* instance = nullptr;
     static Session* peek() { return instance; }
@@ -740,8 +737,6 @@ public:
         // 별·오브: MatchLaunch가 진짜 맵으로 열었으면 이 대결의 시도는 보류될 수 있다.
         starsOrbs = versus::progress::realMap(layer);
         attemptAlive = starsOrbs;
-        realPaused = false;
-        mapID = room->level.id;
         holdOn = holdDone = holdOver = false;
         holdRanked = Service::get().isRankedMatch();
         holdInfo = {};
@@ -826,12 +821,9 @@ public:
         spectating = true;
         local.spectating = true;
         if (lockedAt == Clock::time_point{}) lockedAt = Clock::now();
-        // 별·오브: 관전자 모드의 플레이는 GD에 남기지 않는다 - 지금 맵 기록을 저장해 두고 관전자 모드가 끝날 때 되돌린다
-        // (그동안 GD 통계·보상·최고 %는 battleSafeMode가 막는다).
-        if (starsOrbs && !realPaused && mapID > 0 && mapID <= std::numeric_limits<int>::max()) {
-            versus::pauseRealRecords(static_cast<int>(mapID));
-            realPaused = true;
-        }
+        // 별·오브: 관전자 모드의 플레이는 GD에 남기지 않는다. 여기서 맵 기록을 멈추고, 이 대결이 끝날 때까지 다시 켜지
+        // 않는다(멈춘 때의 기록은 나갈 때 되돌리고, 그동안 GD 통계·보상·최고 %는 battleSafeMode가 막는다).
+        if (starsOrbs) versus::pauseRealRecords("spectator mode");
         showFreePlayFrame();
         if (auto owner = play.lock()) replay::endAttempt(percent(owner.data()), replay::End::Cut);
         replay::finishMatch();
@@ -841,10 +833,6 @@ public:
         if (!freePlay) return;
         freePlay = false;
         freePlayRestart = 0.f;
-        if (realPaused) {  // 별·오브: 관전자 모드 동안 GD가 맵에 쓴 것을 되돌리고 기록을 다시 켠다
-            versus::resumeRealRecords();
-            realPaused = false;
-        }
         if (auto frame = freePlayFrame.lock()) frame->removeFromParent();
         freePlayFrame = nullptr;
         if (auto button = spectateHUD.lock()) {
@@ -2989,10 +2977,6 @@ bool groupSpectatorPause(GJBaseGameLayer* layer) {
     // (별·오브 방: 결과가 나온 뒤 남의 마지막 시도를 기다리는 관전자 모드도)
     return s && s->owns(layer) && s->group && !s->finished && !s->leaving &&
            (s->holdOver || resultLocked(s->local, s->rules));
-}
-bool spectatorMode(GJBaseGameLayer* layer) {
-    auto* s = Session::peek();
-    return s && s->owns(layer) && s->freePlay;
 }
 void resetAudioSpeed() {
     setAudioSpeed(1.f);

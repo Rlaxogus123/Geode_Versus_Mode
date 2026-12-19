@@ -58,6 +58,15 @@ void storePendingUserCoin(GameStatsManager* stats, char const* key) {
     stats->storePendingUserCoin(key);
 }
 
+// GD 2.2081에는 Death Tracker가 없다: 보관할 것도, 지킬 사망 위치 목록도 없다.
+struct TrackerRecords {};
+std::shared_ptr<TrackerRecords const> keepTrackerRecords(GJGameLevel*) {
+    return nullptr;
+}
+void restoreTrackerRecords(GJGameLevel*, TrackerRecords const&) {}
+DeathCellScope::DeathCellScope(PlayLayer*) {}
+DeathCellScope::~DeathCellScope() = default;
+
 ColorAction* colorAction(GJEffectManager* effects, int channel) {
     return effects->getColorAction(channel);
 }

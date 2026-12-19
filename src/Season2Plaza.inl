@@ -1,6 +1,8 @@
 // Season 2 plaza(lounge 장면) 안의 다른 플레이어 표시 (VersusUI.cpp에 #include되는 조각).
 // plazaBubble: 머리 위 말풍선 / 이모트, PlazaCrowd: 서버와 위치를 주고받으며 다른 플레이어를
 // 부드럽게 재생하는 군중 노드, Season2Billboard: 내 레이팅 위치를 보여 주는 안내판이다.
+// 다른 플레이어의 말풍선은 플레이어 노드 밑이 아니라 따로 둔 말풍선 층(PlazaCrowd::top)에 그린다: 군중은 맵의 구조물
+// 사이(T1 위, T2 아래)에 있어 가려질 수 있지만, 말풍선 층은 lounge 호스트가 맨 위에 붙여 구조물에 가려지지 않는다.
 // 채팅 / 이모트 말풍선을 holder 위에 잠깐 띄운다. kind가 "chat"이면 text, 아니면 이모트 ID.
 void plazaBubble(CCNode* holder, std::string const& kind, std::string const& text) {
     if (!holder) return;
@@ -54,7 +56,7 @@ class PlazaCrowd final : public CCNode {
         Ref<CCParticleSystem> system;
         float start = 1.f, startVar = 0.f, end = 1.f, endVar = 0.f;
     };
-    // 다른 플레이어 한 명의 표시 상태: 노드(아이콘, 말풍선), 수신한 샘플 버퍼와 재생 위치(head),
+    // 다른 플레이어 한 명의 표시 상태: 노드(아이콘)와 말풍선 자리(말풍선 층의 자식), 수신한 샘플 버퍼와 재생 위치(head),
     // 재생 지연(lag) 조절용 값, 실제 그려지는 위치(drawn*)와 투명도.
     struct Walker {
         CCNode* root = nullptr;
@@ -84,6 +86,15 @@ class PlazaCrowd final : public CCNode {
     // m_epoch: 서버 세션 구분값(바뀌면 전부 초기화). m_partner: 지정되면 그 플레이어만 보임.
     Weak<CCNode> m_host;
     std::map<int, Walker> m_walkers;
+    // 말풍선 층: 플레이어마다 말풍선 자리(Walker::bubbles)를 자식으로 둔다. 군중과 같은 좌표계에서 맨 위에 그려지도록
+    // lounge 호스트가 군중과 같은 부모에 더 높은 z로 붙인다. kBubbleY: 플레이어 위치에서 말풍선 자리까지의 높이.
+    Ref<CCNode> m_top{CCNode::create()};
+    static constexpr float kBubbleY = 66.f;
+    // 플레이어의 노드와 말풍선 자리를 화면에서 뗀다.
+    static void detach(Walker& walker) {
+        if (walker.root) walker.root->removeFromParent();
+        if (walker.bubbles) walker.bubbles->removeFromParent();
+    }
     float m_delay = 2.5f;
     float m_period = .1f;
     float m_sampleClock = 0.f, m_wait = 0.f, m_flight = 0.f;
@@ -109,7 +120,7 @@ class PlazaCrowd final : public CCNode {
     }
     // 플레이어 노드를 새로 만든다: 아이콘, 닉네임, 티어 얼굴, 타이틀 배지, 말풍선 자리.
     void build(Walker& walker, RankedProfile const& info) {
-        if (walker.root) walker.root->removeFromParent();
+        detach(walker);
         walker.key = walkerKey(info);
         walker.player = info.player;
         walker.root = CCNode::create();
@@ -122,8 +133,8 @@ class PlazaCrowd final : public CCNode {
             face->setScale(16.f / tall);
         titleBadge(walker.root, info.player.cosmetics.title, {0.f, 45.f}, .85f, 160.f);
         walker.bubbles = CCNode::create();
-        walker.bubbles->setPosition({0.f, 66.f});
-        walker.root->addChild(walker.bubbles, 10);
+        walker.bubbles->setVisible(false);
+        m_top->addChild(walker.bubbles);
         walker.alpha = 255;
         walker.particles.clear();
         collectParticles(walker.root, walker.bubbles, walker.particles);
@@ -209,8 +220,7 @@ class PlazaCrowd final : public CCNode {
             bool const first = m_epoch == 0;
             m_epoch = answer.epoch;
             if (!first) {
-                for (auto& [id, walker] : m_walkers)
-                    if (walker.root) walker.root->removeFromParent();
+                for (auto& [id, walker] : m_walkers) detach(walker);
                 m_walkers.clear();
                 m_since = 0;
                 m_needProfile = true;
@@ -226,7 +236,7 @@ class PlazaCrowd final : public CCNode {
         m_wait = std::max(0.f, answer.everyMs / 1000.f - m_flight);
         for (auto it = m_walkers.begin(); it != m_walkers.end();) {
             if (std::find(answer.ids.begin(), answer.ids.end(), it->first) == answer.ids.end()) {
-                if (it->second.root) it->second.root->removeFromParent();
+                detach(it->second);
                 it = m_walkers.erase(it);
             } else
                 ++it;
@@ -236,7 +246,7 @@ class PlazaCrowd final : public CCNode {
             if (std::find(answer.ids.begin(), answer.ids.end(), change.id) == answer.ids.end()) continue;
             auto& walker = m_walkers[change.id];
             if (change.info && change.info->player.uid != walker.uid) {
-                if (walker.root) walker.root->removeFromParent();
+                detach(walker);
                 walker = Walker{};
                 walker.uid = change.info->player.uid;
             }
@@ -314,8 +324,7 @@ class PlazaCrowd final : public CCNode {
     // 모든 상태를 초기화한다. generation을 올려 이미 보낸 요청의 응답은 무시된다.
     void clear() {
         ++m_generation;
-        for (auto& [id, walker] : m_walkers)
-            if (walker.root) walker.root->removeFromParent();
+        for (auto& [id, walker] : m_walkers) detach(walker);
         m_walkers.clear();
         m_since = 0;
         m_needProfile = true;
@@ -394,6 +403,8 @@ class PlazaCrowd final : public CCNode {
     }
     // host: 이 군중을 붙일 lounge 호스트.
 public:
+    // 말풍선 층(lounge::setCrowd에 군중과 함께 넘긴다).
+    CCNode* top() const { return m_top.data(); }
     static PlazaCrowd* create(CCNode* host) {
         auto* crowd = new PlazaCrowd;
         if (!crowd->init()) {
@@ -403,6 +414,7 @@ public:
         crowd->autorelease();
         crowd->m_host = host;
         crowd->setID("season2-plaza"_spr);
+        crowd->m_top->setID("season2-plaza-bubbles"_spr);
         crowd->m_index = std::max<int64_t>(0, Service::get().serverNow() / 100);
         return crowd;
     }
@@ -562,18 +574,20 @@ public:
         for (auto& [id, walker] : m_walkers) {
             if (!walker.root) continue;
             CCPoint place;
-            if (!host || walker.samples.empty() || walker.head < 0. || !walker.shown || m_hidden ||
-                (!m_partner.empty() && walker.uid != m_partner)) {
-                walker.root->setVisible(false);
-                continue;
+            bool shown = host && !walker.samples.empty() && walker.head >= 0. && walker.shown && !m_hidden &&
+                         (m_partner.empty() || walker.uid == m_partner);
+            if (shown) {
+                if (inLevel)
+                    place = CCPoint{walker.drawnX / 10.f, walker.drawnY / 10.f};
+                else
+                    shown = lounge::toHost(host.data(), {walker.drawnX / 10.f, walker.drawnY / 10.f}, place);
             }
-            if (inLevel)
-                place = CCPoint{walker.drawnX / 10.f, walker.drawnY / 10.f};
-            else if (!lounge::toHost(host.data(), {walker.drawnX / 10.f, walker.drawnY / 10.f}, place)) {
-                walker.root->setVisible(false);
-                continue;
+            walker.root->setVisible(shown);
+            if (walker.bubbles) {  // (말풍선 자리는 말풍선 층에서 플레이어를 따라다닌다)
+                walker.bubbles->setVisible(shown);
+                if (shown) walker.bubbles->setPosition({place.x, place.y + kBubbleY});
             }
-            walker.root->setVisible(true);
+            if (!shown) continue;
             walker.root->setPosition(place);
             walker.icon->setRotation(walker.drawnRotation);
             walker.icon->setScaleX(walker.drawnLeft ? -std::abs(walker.icon->getScaleY())

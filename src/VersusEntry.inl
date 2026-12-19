@@ -1324,6 +1324,8 @@ class VersusEntry final : public SceneLayer {
                                 ->show();
                         });
                     }
+                    // (실패 문구는 길다: 끝의 오류 번호까지 화면 안에 들어오게 폭에 맞춘다)
+                    entry->m_status->limitLabelWidth(entry->m_window.width - 50.f, .30f, .18f);
                     if (ok && !Service::get().accountChoices().empty()) {
                         entry->askAccountChoice();
                         return;

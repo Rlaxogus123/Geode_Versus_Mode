@@ -69,7 +69,8 @@ constexpr float kMaxBattleFrameDelta = .25f;
 // 로딩 단계: 대기 없음, 맵 다운로드, 리소스 준비, PlayLayer 생성, 상대 대기, 플레이 중, 복귀.
 enum class Phase { Idle, Download, Resources, Entering, Waiting, Playing, Returning };
 
-// 레벨의 GD 통계 스냅샷. 배틀이 끝나면 restore로 되돌려 실제 기록이 바뀌지 않게 한다.
+// 레벨의 GD 기록 스냅샷. 배틀이 끝나면 restore로 되돌려 실제 기록이 바뀌지 않게 한다.
+// GD가 플레이하는 동안 레벨 객체에 쓰는 값들이다. GD 버전에 따라 있는 기록(2.2091의 Death Tracker)은 tracker가 맡는다.
 struct LevelStats {
     geode::SeedValueRSV attempts, jumps, clicks, attemptTime;
     int chk;
@@ -78,14 +79,17 @@ struct LevelStats {
     geode::SeedValueRSV orbCompletion, newNormalPercent2;
     int practicePercent, bestTime, clicksTime, bestPoints, clicksPoints;
     versus::compat::String personalBests;
+    std::shared_ptr<versus::compat::TrackerRecords const> tracker;
     explicit LevelStats(GJGameLevel* level)
         : attempts(level->m_attempts), jumps(level->m_jumps), clicks(level->m_clicks),
           attemptTime(level->m_attemptTime), chk(level->m_chk), chkValid(level->m_isChkValid),
           legitimate(level->m_isCompletionLegitimate), normalPercent(level->m_normalPercent),
           orbCompletion(level->m_orbCompletion), newNormalPercent2(level->m_newNormalPercent2),
           practicePercent(level->m_practicePercent), bestTime(level->m_bestTime), clicksTime(level->m_clicksTime),
-          bestPoints(level->m_bestPoints), clicksPoints(level->m_clicksPoints), personalBests(level->m_personalBests) {}
+          bestPoints(level->m_bestPoints), clicksPoints(level->m_clicksPoints), personalBests(level->m_personalBests),
+          tracker(versus::compat::keepTrackerRecords(level)) {}
     void restore(GJGameLevel* level) const {
+        if (tracker) versus::compat::restoreTrackerRecords(level, *tracker);
         level->m_attempts = attempts;
         level->m_jumps = jumps;
         level->m_clicks = clicks;
@@ -384,10 +388,19 @@ public:
     // 진짜 맵의 원래 측정 길이(m_timestamp). Percentage Toggle이 0으로 둔 맵이면 대결 동안만 원래 길이를 쓰고
     // 끝나면 플레이어의 값으로 되돌린다(percent::prepareLevel이 진짜 맵에도 손대므로).
     int realTimestamp = 0;
-    // 이 대결에서 안티치트가 치트를 감지했는지(progress::discard). 그러면 남은 플레이(보류 중인 시도, 결과 뒤 free play)의
-    // 클리어와 최고 %는 GD에 남기지 않는다(realMapCheat). 치트를 끄고 이어서 깨도 마찬가지.
+    // 이 대결에서 안티치트가 치트를 감지했는지(progress::discard). 그러면 남은 플레이(보류 중인 시도, 결과 뒤 free play)는
+    // GD에 남기지 않는다(기록을 멈춘다: pauseReal). 치트를 끄고 이어서 깨도 마찬가지.
     bool realCheated = false;
     Ref<GJGameLevel> realLevel;
+    // 진짜 맵의 기록. GD는 그 레벨 객체에 평소처럼 쓰고, Versus는 남으면 안 되는 것만 되돌린다.
+    // - realEntry / realEntryAttempts: PlayLayer를 만들기 전의 맵 기록과 GD 통계의 전체 시도 수. GD는 레벨에 들어갈 때
+    //   시도 1회와 세션을 기록하는데, 출발(realStarted) 전에 대결이 취소되면 그것을 되돌린다(플레이한 적이 없으므로).
+    // - realPaused / realKept: 기록을 멈춘 뒤(관전자 모드, 치트 감지, 반영되지 않는 클리어)에는 그 PlayLayer가 끝날 때까지
+    //   아무것도 남기지 않는다. 멈춘 때의 맵 기록(realKept)을 나갈 때 되돌리고, 그동안 GD 통계·보상은 battleSafeMode가 막는다.
+    //   한번 멈추면 그 대결에서는 다시 켜지 않는다.
+    bool realStarted = false, realPaused = false;
+    std::optional<LevelStats> realEntry, realKept;
+    int realEntryAttempts = 0;
     std::string rewardsNote;
     std::array<int, 6> realStatsBefore{};
     int realBestBefore = 0;
@@ -636,6 +649,9 @@ public:
         s_savedStats.clear();
         realMap = false;
         realLevel = nullptr;
+        realStarted = realPaused = false;
+        realEntry.reset();
+        realKept.reset();
         rewardsNote.clear();
         launchID = room->launch->id;
         roomID = room->id;
@@ -798,31 +814,38 @@ public:
         phase = Phase::Entering;
         pauseIncompatibleMods();
         std::uint64_t hash = 0;
+        // 진짜 맵(별·오브)은 GD Saved에 있는 레벨 객체여야 한다(GD가 거기에 기록한다). 플레이어가 Saved에 둔 맵이면 GD의 그
+        // 객체로 하고, 아니면 Versus가 받은 객체를 대결 동안 Saved에 올린다(대결 뒤 returnScene이 정리한다).
+        bool const wantReal = rankedRewardsWanted();
+        Ref<GJGameLevel> real = wantReal ? versus::realMapLevel(levelID) : nullptr;
         bool const lowDetail =
             versus::Service::get().isRankedMatch()
                 ? versus::Service::get().rankedLdm()
-                : level->m_lowDetailModeToggled || Mod::get()->getSavedValue<bool>("room-ldm", false);
+                : (real ? real : level)->m_lowDetailModeToggled || Mod::get()->getSavedValue<bool>("room-ldm", false);
         GJGameLevel* battleLevel = nullptr;
         rewardsNote.clear();
-        if (rankedRewardsWanted()) {
-            auto why = realMapRefusal(level.data(), roomID, hash);
+        if (wantReal) {
+            auto why = real ? realMapRefusal(real.data(), roomID, hash) : std::string("no map");
             if (why.empty()) {
-                // 진짜 맵은 GD Saved에 있는 그 레벨 객체여야 한다. 1.0.3부터 Versus는 대결용으로만 받은 맵을 Saved에서
-                // 빼므로, 대결 동안만 Saved에 넣는다(원래 없던 맵이면 대결 뒤 returnScene이 다시 뺀다).
-                versus::borrowSaved(levelID);
-                if (level.data() != savedMapLevel(levelID)) {
+                if (versus::borrowSaved(levelID) != real.data() || real.data() != savedMapLevel(levelID)) {
                     why = "the map is not in GD's saved levels";
-                    versus::giveBackSaved(levelID);
+                    versus::giveBackSaved(levelID, false);
                 }
             }
             if (why.empty()) {
+                level = real;
                 realMap = true;
                 realCheated = false;
+                realStarted = realPaused = false;
+                realKept.reset();
                 realLevel = level;
                 realStatsBefore = rewardStats();
                 realBestBefore = level->m_normalPercent.value();
                 realLdm = level->m_lowDetailModeToggled;
                 realTimestamp = level->m_timestamp;
+                // (GD는 PlayLayer를 만들 때 시도 1회와 세션을 기록한다: 출발 전에 취소되면 returnScene이 되돌린다)
+                realEntry.emplace(level.data());
+                if (auto* stats = GameStatsManager::sharedState()) realEntryAttempts = stats->getStat("2");
                 level->m_lowDetailModeToggled = lowDetail;
                 battleLevel = level.data();
                 rewardsNote = "Stars & orbs ON: the real map - GD records this battle like normal play";
@@ -864,6 +887,17 @@ public:
         versus::rebind(play, layer);
         versus::rebind(s_pausedFor, layer);
     }
+    // 진짜 맵의 기록을 멈춘다: 여기부터 이 PlayLayer의 플레이는 GD에 남기지 않는다. 지금까지는 정식 플레이이므로, 이
+    // 시도에서 아직 GD 통계에 안 들어간 점프는 먼저 넣는다(GD는 사망 / 클리어 때 넣는다). 맵에는 플레이어가 지금 레벨을
+    // 나간 것과 같은 기록이 남는다(멈춘 때의 값을 보관해 두었다가 returnScene이 되돌린다).
+    void pauseReal(char const* why) {
+        if (!realMap || !realLevel || realPaused) return;
+        if (auto owner = play.lock(); owner && owner->m_level == realLevel.data()) owner->commitJumps();
+        realKept.emplace(realLevel.data());
+        realPaused = true;
+        log::info("Versus stars & orbs: map {}'s record is paused ({}) - nothing from here on counts in GD; best {}%, "
+                  "{} attempts", levelID, why, realLevel->m_normalPercent.value(), realLevel->m_attempts.value());
+    }
     // PlayLayer 진입 후: 로딩 오버레이를 붙이고 Percentage Toggle 안내를 띄우며, 눌려 있던 입력을 비운다.
     void entered(PlayLayer* layer) {
         if (!belongs(layer)) return;
@@ -888,6 +922,10 @@ public:
         versus::cursor::hideForPlay();
 #endif
         phase = Phase::Playing;
+        if (realMap) {  // (출발: 여기부터는 플레이한 것이다)
+            realStarted = true;
+            realEntry.reset();
+        }
         // 1.0.8: 시작하는 순간에도 화면 아래쪽에 잠깐(4초) 알린다 - 노래가 안 나오는 게 고장이 아니라는 것.
         if (auto const silence = versus::mapSilence(levelID); silence != versus::MapSilence::None) {
             auto const window = CCDirector::sharedDirector()->getWinSize();
@@ -928,11 +966,33 @@ public:
                           realLevel->m_timestamp, realTimestamp);
                 realLevel->m_timestamp = realTimestamp;
             }
+            if (!realStarted && realEntry) {
+                // 출발 전에 취소된 대결: 플레이한 적이 없다. GD가 레벨에 들어가며 적은 시도 1회와 세션을 되돌린다.
+                realEntry->restore(realLevel.data());
+                if (auto* stats = GameStatsManager::sharedState(); stats && stats->getStat("2") == realEntryAttempts + 1)
+                    stats->setStat("2", realEntryAttempts);
+                log::info("Versus stars & orbs: the battle never started - map {}'s record is as it was before "
+                          "({} attempts)", levelID, realLevel->m_attempts.value());
+            } else if (realPaused && realKept) {
+                // 기록을 멈춘 뒤의 플레이(관전자 모드 등)가 맵에 쓴 것을 멈춘 때의 값으로 되돌린다.
+                realKept->restore(realLevel.data());
+                log::info("Versus stars & orbs: map {}'s record is back to where it was paused (best {}%, {} attempts)",
+                          levelID, realLevel->m_normalPercent.value(), realLevel->m_attempts.value());
+            }
             showBattleRewards(realLevel.data(), realStatsBefore, realBestBefore);
-            versus::giveBackSaved(levelID);  // (원래 Saved에 없던 맵이면 다시 뺀다)
+            // 플레이어가 Saved에 둔 맵은 그대로, Versus가 올린 맵은 설정에 따라 남기거나 GD의 삭제로 기록만 남긴다.
+            // 다음 프레임에 한다: GD의 삭제는 레벨 데이터를 비우므로, 그 레벨을 쥔 PlayLayer의 나가기(onQuit)가 다 끝난 뒤에.
+            Loader::get()->queueInMainThread([id = levelID, played = realStarted] {
+                // (그 사이 같은 맵으로 새 대결이 시작됐으면 그 대결이 끝나며 정리한다)
+                if (auto* launch = LaunchController::peek(); launch && launch->active() && launch->levelID == id) return;
+                versus::giveBackSaved(id, played);
+            });
         }
         realMap = false;
         realCheated = false;
+        realStarted = realPaused = false;
+        realEntry.reset();
+        realKept.reset();
         realLevel = nullptr;
         auto nativeQuit = redirectQuit;
         auto message = notice;
@@ -1141,14 +1201,8 @@ void refreshBattleStartMode(PlayLayer* layer) {
 void restoreBattleLevelStats() {
     restoreLevelStats();
 }
-void pauseRealRecords(int levelID) {
-    snapshotLevelStats(levelID);
-    log::info("Versus stars & orbs: spectator mode on the real map - nothing counts in GD, map {}'s record is put back "
-              "afterwards", levelID);
-}
-void resumeRealRecords() {
-    restoreLevelStats();
-    s_savedStats.clear();
+void pauseRealRecords(char const* why) {
+    if (auto* launch = LaunchController::peek(); launch && launch->active()) launch->pauseReal(why);
 }
 // 로딩이 진행 중이거나, 방의 launch가 이미 이 컨트롤러가 처리한 것과 같은지.
 bool isMatchLaunchActive() {
@@ -1552,7 +1606,8 @@ void discard(std::string const& why, bool onlyOpen) {
     auto* launch = LaunchController::peek();
     if (launch && launch->active() && launch->realMap && !launch->realCheated) {
         launch->realCheated = true;
-        log::info("Versus stars & orbs: {} - clears and best % of this battle no longer count in GD", why);
+        log::info("Versus stars & orbs: {} - the rest of this battle no longer counts in GD", why);
+        launch->pauseReal("a cheat was detected");
     }
 }
 // 이 레이어가 실제 맵으로 열린 배틀 레이어인지.
@@ -1679,6 +1734,13 @@ class $modify(VersusMatchPlayLayer, PlayLayer) {
         auto* effective = player ? player : m_player1;
         if (effective && effective->m_isDead) return;
         {
+            // 진짜 맵(별·오브): 치트가 켜진 채 죽으면 여기서 기록을 멈춘다. 기록을 멈춘 뒤의 사망은 Death Tracker의 사망
+            // 위치에도 남기지 않는다(맵에 쓰인 나머지는 returnScene이 되돌린다).
+            auto& controller = LaunchController::get();
+            bool const real = controller.realMap && controller.belongs(this) && m_level == controller.realLevel.data();
+            if (real && !controller.realPaused && progressCheatActive()) controller.pauseReal("a cheat is on");
+            versus::compat::DeathCellScope cells(
+                real && (controller.realPaused || versus::replay::liveWatching(this)) ? this : nullptr);
             versus::compat::AutoRetryScope retry;
             PlayLayer::destroyPlayer(player, object);
         }
@@ -1714,6 +1776,9 @@ class $modify(VersusMatchPlayLayer, PlayLayer) {
         if (real) {
             versus::integrity::checkNow(this);
             saveProgress = !realMapCheat(m_level);
+            // (반영되지 않는 클리어: 아래에서 테스트 모드로 돌려 클리어·최고 %는 남지 않지만, GD는 그때도 그 판의 플레이
+            //  시간 등을 맵에 적는다. 그래서 기록을 먼저 멈춘다)
+            if (!saveProgress) controller.pauseReal("this clear does not count");
         }
         bool const previousTest = m_isTestMode;
         if (battle && !saveProgress) m_isTestMode = true;
@@ -1798,11 +1863,11 @@ bool battleSafeMode() {
     auto* launch = LaunchController::peek();
     if (!launch || !launch->active()) return false;
     if (launch->realMap) {
-        // 진짜 맵(별·오브)은 GD가 평소처럼 기록한다. 단 관전자 모드(그 안의 라이브 관전 포함)에서는 막는다
-        // (그동안 맵에 직접 쓰인 시도·점프 등은 관전자 모드가 끝날 때 resumeRealRecords가 되돌린다).
+        // 진짜 맵(별·오브)은 GD가 평소처럼 기록한다. 기록을 멈춘 뒤(관전자 모드와 그 안의 라이브 관전, 치트 감지 등)에는
+        // 그 PlayLayer가 끝날 때까지 막는다(그동안 맵에 직접 쓰인 시도·점프 등은 returnScene이 되돌린다).
+        if (launch->realPaused) return true;
         auto* layer = PlayLayer::get();
-        return layer && launch->belongs(layer) &&
-               (versus::replay::liveWatching(layer) || versus::battle::spectatorMode(layer));
+        return layer && launch->belongs(layer) && versus::replay::liveWatching(layer);
     }
     if (launch->constructing) return true;
     auto* layer = PlayLayer::get();

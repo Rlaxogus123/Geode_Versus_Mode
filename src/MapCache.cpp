@@ -1,6 +1,7 @@
 // 배틀 맵 준비를 맡는 캐시. GD 서버에서 레벨 데이터를 받고, 필요한 노래/효과음을 내려받으며,
 // 재시도, 타임아웃, 오디오 건너뛰기(Ranked) 규칙을 적용해 완료 콜백을 호출한다.
-// 내려받은 레벨은 최대 8개까지 메모리에 두고, 배틀용으로만 받은 레벨은 GD Saved 목록에서 빼 둔다.
+// 내려받은 레벨은 최대 8개까지 메모리에 두고, 배틀용으로만 받은 레벨은 GD Saved 목록에 나타나지 않게 받기 전 상태로
+// 되돌려 둔다(없던 맵은 비우고, 플레이한 뒤 지워서 기록만 남아 있던 맵은 그 기록 객체를 다시 둔다).
 #include "MapCache.hpp"
 #include "BattleLevelData.hpp"
 #include "compat/Compat.hpp"
@@ -82,13 +83,29 @@ class Cache final : public CCNode, public LevelDownloadDelegate, public MusicDow
     std::map<int, uint64_t> levelUse;
     // Platformer 판정 결과 캐시.
     std::map<int, bool> platformers;
-    // 배틀용으로만 받아서 GD Saved에서 곧 뺄 레벨 / 이미 뺀 레벨의 원래 키 / 계속 남길 레벨.
+    // 배틀용으로만 받아서 GD Saved 목록에서 곧 뺄 레벨 / Versus가 목록 밖에 둔 맵 / 계속 남길 레벨.
     std::map<int, Ref<GJGameLevel>> unsaveSoon;
-    std::map<int, std::string> unsaved;
+    std::set<int> hidden;
     std::set<int> keepSaved;
-    std::map<int, std::string> borrowed;  // 별·오브 대결 동안만 Saved에 넣어 둔 맵(id -> 키)
-    // 레벨 다운로드를 보내기 전에 그 레벨이 GD Saved에 이미 있었는지(레벨 ID별: 늦게 온 응답도 정리한다).
-    std::map<int, bool> wasSaved;
+    // Versus가 받기 전에 GD에 남아 있던 그 맵의 기록. GD는 플레이한 맵을 Saved에서 지워도 진행도가 있으면 레벨 데이터만
+    // 비운 객체를 남겨 두고(m_levelNotDownloaded: Saved 목록에는 안 보인다), 그 맵을 다시 받을 때 기록을 새 객체로 옮긴다.
+    // 캐시에 둔 레벨은 이 객체의 기록과 맞춰져 있다(받을 때 GD가 합쳤다). 그런 기록이 없던 맵은 항목이 없다.
+    std::map<int, Ref<GJGameLevel>> records;
+    // 별·오브 대결 동안 Saved에 둔 맵. ours: Versus가 올린 것(대결 뒤에 다시 내린다 - 플레이어가 Saved에 두었던 맵이나
+    // LIVE에서 직접 고른 맵은 아니다). replaced: 올리기 전에 그 자리에 있던 기록 객체(없었으면 nullptr).
+    // played: 아직 내리지 않은 앞 대결이 있었다(그 대결의 기록이 맵에 있으므로 올리기 전 상태로 되돌리면 안 된다).
+    struct Borrow {
+        bool ours = false, played = false;
+        Ref<GJGameLevel> replaced;
+    };
+    std::map<int, Borrow> borrowed;
+    // 레벨 다운로드를 보내기 전의 GD Saved 상태(레벨 ID별: 늦게 온 응답도 정리한다). listed: Saved 목록에 있었는지,
+    // records: 목록에는 없지만 남아 있던 기록 객체.
+    struct Prior {
+        bool listed = false;
+        Ref<GJGameLevel> records;
+    };
+    std::map<int, Prior> wasSaved;
     uint64_t useCounter = 0;
     // 지금 작업의 레벨 요청(pendingKey는 GD의 다운로드 키, pendingSince는 보낸 시각).
     bool pending = false;
@@ -202,13 +219,23 @@ public:
     // 메모리 -> GD Saved 순으로 레벨을 찾는다. 레벨 데이터가 없으면 nullptr.
     GJGameLevel* level(int id) {
         if (auto found = levels.find(id); found != levels.end()) {
-            levelUse[id] = ++useCounter;
-            return found->second.data();
+            if (!found->second->m_levelString.empty()) {
+                levelUse[id] = ++useCounter;
+                return found->second.data();
+            }
+            // (GD가 그 객체를 Saved에서 지우면 레벨 데이터가 비워진다: 버리고 다시 찾는다)
+            forget(id);
         }
         auto* saved = GameLevelManager::sharedState()->getSavedLevel(id);
         if (!saved || saved->m_levelString.empty()) return nullptr;
         remember(saved);
         return saved;
+    }
+    // 메모리에 둔 레벨을 잊는다(다음에 필요하면 다시 받는다).
+    void forget(int id) {
+        levels.erase(id);
+        levelUse.erase(id);
+        dependencies.erase(id);
     }
     // 레벨이 쓰는 오디오 ID 목록(캐시).
     auto const& assetsFor(GJGameLevel* value) {
@@ -420,10 +447,7 @@ public:
                                                              : versus::gdnet::levelOfKey(versus::gdnet::deliveringKey());
         if (value && value->m_levelID.value() == id && !value->m_levelString.empty()) {
             remember(value);
-            if (auto saved = wasSaved.find(id); saved != wasSaved.end()) {
-                if (!saved->second) dropSoon(id, value);
-                wasSaved.erase(saved);
-            }
+            settle(id, value);
         }
         if (!pending || id != pendingID) return;
         pending = false;
@@ -500,58 +524,197 @@ public:
         return {};
     }
 
+    // 딕셔너리에 있는 이 레벨의 객체(없으면 nullptr).
+    static GJGameLevel* savedObject(CCDictionary* saved, int id) {
+        auto const key = savedKey(saved, id);
+        return key.empty() ? nullptr : static_cast<GJGameLevel*>(saved->objectForKey(std::string(key)));
+    }
+    // GD가 Saved 목록에 보여 주는 레벨인지. 플레이한 뒤 지워서 기록만 남은 객체(m_levelNotDownloaded)는 아니다.
+    static bool listed(GJGameLevel* level) { return level && !level->m_levelNotDownloaded; }
+    // 지금 GD Saved에서의 상태.
+    static Prior prior(int id) {
+        auto* found = savedObject(savedLevels(), id);
+        Prior state;
+        state.listed = listed(found);
+        if (found && !state.listed) state.records = found;
+        return state;
+    }
+    // 받기 전에 목록에 없던 맵이면, 그때 남아 있던 기록(없었으면 없었다는 것)을 기억한다.
+    void note(int id, Prior const& before) {
+        if (before.listed) return;
+        if (before.records)
+            records[id] = before.records;
+        else
+            records.erase(id);
+    }
+    // 받은 레벨의 뒤처리: 받기 전에 Saved 목록에 없던 맵이면 곧 받기 전 상태로 되돌린다.
+    void settle(int id, GJGameLevel* value) {
+        auto saved = wasSaved.find(id);
+        if (saved == wasSaved.end()) return;
+        if (!saved->second.listed) {
+            note(id, saved->second);
+            dropSoon(id, value);
+        }
+        wasSaved.erase(saved);
+    }
+    // 이 맵을 Versus가 받기 전 상태로 되돌린다: 남아 있던 기록이 있으면 그 객체를 다시 두고, 없었으면 비운다.
+    void putBack(CCDictionary* saved, int id, std::string const& key) {
+        auto kept = records.find(id);
+        if (kept != records.end() && kept->second) {
+            saved->setObject(kept->second, std::string(key));
+            log::info("Versus map {}: out of GD's Saved list again (downloaded only for Versus); the records GD kept "
+                      "for it are back in place ({}%, {} attempts)", id, kept->second->m_normalPercent.value(),
+                      kept->second->m_attempts.value());
+        } else {
+            saved->removeObjectForKey(std::string(key));
+            log::info("Versus map {}: taken out of GD's Saved (downloaded only for Versus)", id);
+        }
+        hidden.insert(id);
+    }
+    // 이 객체를 캐시의 레벨로 쓴다.
+    void adopt(GJGameLevel* value) {
+        auto found = levels.find(value->m_levelID.value());
+        if (found == levels.end() || found->second.data() != value) remember(value);
+    }
+    // Versus가 목록 밖에 둔 맵을 GD Saved에 올린다. 돌려주는 것은 Saved에 있게 된 레벨(없으면 nullptr), replaced에는
+    // 그 자리에 있던 객체. 받을 때 GD가 이미 합친 기록 그대로면 받은 직후의 상태로 돌아가는 것이고, 그 뒤에 GD 쪽 기록이
+    // 달라졌으면(플레이어가 GD에서 받아 플레이한 뒤 지움) GD의 saveLevel이 그 기록을 다시 합친다.
+    GJGameLevel* list(int id, Ref<GJGameLevel>* replaced = nullptr) {
+        auto* saved = savedLevels();
+        if (!saved) return nullptr;
+        auto const key = savedKey(saved, id);
+        auto* there = key.empty() ? nullptr : static_cast<GJGameLevel*>(saved->objectForKey(std::string(key)));
+        if (listed(there) && !there->m_levelString.empty()) {  // (플레이어가 그 사이 직접 받은 맵: 그 객체를 쓴다)
+            adopt(there);
+            hidden.erase(id);
+            records.erase(id);
+            return there;
+        }
+        auto* value = level(id);
+        if (!value) return nullptr;
+        if (there == value) return value;
+        if (replaced) *replaced = there;
+        auto known = records.find(id);
+        if (there && (known == records.end() || known->second.data() != there))
+            GameLevelManager::sharedState()->saveLevel(value);
+        else
+            saved->setObject(value, key.empty() ? std::to_string(id) : std::string(key));
+        hidden.erase(id);
+        return value;
+    }
+
 public:
     // 배틀용으로만 받은 레벨을 곧 Saved 목록에서 빼도록 예약한다(유지 대상이면 제외).
     void dropSoon(int id, GJGameLevel* value) {
         if (value && !keepSaved.contains(id)) unsaveSoon[id] = value;
     }
-    // 이 레벨을 Saved에 계속 남긴다. 이미 뺐다면 원래 키로 다시 넣는다.
+    // Versus가 레벨을 받기 직전의 상태를 본다: Saved 목록에 있는지 돌려주고, 없으면 남아 있던 기록을 기억한다.
+    bool before(int id) {
+        auto const state = prior(id);
+        note(id, state);
+        return state.listed;
+    }
+    // 이 레벨을 Saved에 계속 남긴다. Versus가 목록 밖에 두었다면 다시 올린다.
     void keep(int id) {
         if (!keepSaved.insert(id).second) return;
         unsaveSoon.erase(id);
-        auto found = unsaved.find(id);
-        if (found == unsaved.end()) return;
-        auto* saved = savedLevels();
-        auto* value = level(id);
-        if (saved && value && savedKey(saved, id).empty()) {
-            saved->setObject(value, std::string(found->second));
-            log::info("Versus map {}: back in GD's Saved (played from LIVE)", id);
-        }
-        unsaved.erase(found);
+        if (!hidden.contains(id)) return;
+        if (list(id)) log::info("Versus map {}: back in GD's Saved (played from LIVE)", id);
     }
-    // 별·오브(진짜 맵) 대결 동안만 이 맵을 GD Saved에 둔다(GD가 그 레벨 객체에 직접 기록하도록). 이미 Saved에 있던
-    // 맵(플레이어의 것)은 그대로 두고, 없던 맵(Versus가 대결용으로만 받은 맵)은 넣었다가 대결 뒤 giveBack이 다시 뺀다.
-    void borrow(int id) {
-        auto* saved = savedLevels();
-        auto* value = level(id);
-        if (!saved || !value) return;
-        bool const leaving = unsaveSoon.erase(id) > 0;  // (곧 뺄 예정이던 맵 = Versus가 대결용으로만 받은 맵)
-        if (auto const current = savedKey(saved, id); !current.empty()) {
-            if (leaving && !keepSaved.contains(id)) borrowed[id] = current;  // (대결 뒤에 뺀다)
-            return;
+    // 플레이어가 GD에서 이 맵의 화면을 연다. GD Saved 목록에 받아 둔 맵이면 그 객체를 돌려준다(아니면 nullptr).
+    // Versus가 방금 받아 곧 목록에서 내리려던 맵이면 내리지 않는다: GD가 그 화면을 열면서 받은 것과 같은 상태다
+    // (받기 전에 남아 있던 기록은 GD가 받을 때 이미 합쳤다).
+    GJGameLevel* opened(int id) {
+        auto* there = savedObject(savedLevels(), id);
+        if (!listed(there) || there->m_levelString.empty()) return nullptr;
+        if (unsaveSoon.erase(id) > 0) {
+            records.erase(id);
+            hidden.erase(id);
+            log::info("Versus map {}: stays in GD's Saved (its GD page was opened right after Versus downloaded it)", id);
         }
-        auto found = unsaved.find(id);
-        std::string const key = found != unsaved.end() ? found->second : std::to_string(id);
-        saved->setObject(value, std::string(key));
-        if (found != unsaved.end()) unsaved.erase(found);
-        borrowed[id] = key;
-        log::info("Versus map {}: in GD's Saved for the battle (stars & orbs: the real map)", id);
+        return there;
     }
-    void giveBack(int id) {
+    // 별·오브(진짜 맵) 대결에 쓸 레벨 객체: 플레이어가 Saved에 둔 맵이면 GD의 그 객체, 아니면 Versus가 받아 둔 객체.
+    // 아무것도 바꾸지 않는다.
+    GJGameLevel* real(int id) {
+        auto* there = savedObject(savedLevels(), id);
+        if (listed(there) && !there->m_levelString.empty()) return there;
+        return level(id);
+    }
+    // 별·오브(진짜 맵) 대결 동안 이 맵을 GD Saved에 둔다(GD가 그 레벨 객체에 평소처럼 기록하도록). 플레이어가 Saved에 둔
+    // 맵은 그대로 쓰고, 아닌 맵(Versus가 대결용으로 받은 맵)은 올렸다가 대결 뒤 giveBack이 다시 내린다.
+    GJGameLevel* borrow(int id) {
+        auto* saved = savedLevels();
+        if (!saved) return nullptr;
+        bool const leaving = unsaveSoon.erase(id) > 0;  // (받은 직후라 곧 내릴 예정이던 맵 = Versus가 받은 맵)
+        auto* there = savedObject(saved, id);
+        Borrow entry;
+        GJGameLevel* value = nullptr;
+        if (leaving && there) {
+            // GD가 방금 받아 Saved에 넣은 그대로다(받기 전에 남아 있던 기록은 GD가 이미 합쳤다).
+            value = there;
+            entry.ours = true;
+            if (auto kept = records.find(id); kept != records.end()) entry.replaced = kept->second;
+        } else {
+            entry.ours = !listed(there);
+            value = list(id, &entry.replaced);
+        }
+        if (!value) return nullptr;
+        // (바로 앞 대결이 올린 맵을 아직 내리기 전에 같은 맵으로 다시 하는 경우: 여전히 Versus가 올린 맵이고,
+        //  앞 대결의 기록이 그 맵에 있다)
+        if (auto earlier = borrowed.find(id); earlier != borrowed.end() && earlier->second.ours) {
+            entry = earlier->second;
+            entry.played = true;
+        }
+        if (keepSaved.contains(id)) entry.ours = false;  // (LIVE에서 직접 고른 맵: 플레이어의 것)
+        log::info("Versus map {}: the real map for this battle ({}; best {}%, {} attempts)", id,
+                  entry.ours ? "in GD's Saved for the battle" : "the player's own saved level",
+                  value->m_normalPercent.value(), value->m_attempts.value());
+        borrowed[id] = std::move(entry);
+        return value;
+    }
+    // 대결 뒤. 플레이어의 맵은 그대로 둔다. Versus가 올린 맵은, 출발 전에 취소됐으면(played가 false) 대결 전 상태
+    // 그대로 되돌리고, 플레이했으면 "Saved에 남기기" 설정에 따라 그대로 두거나 GD의 deleteLevel로 지운다. deleteLevel은
+    // 플레이어가 GD에서 그 맵을 지울 때와 같은 일을 한다: 진행도(최고 %, 연습 %)가 있으면 레벨 데이터와 사망 위치만
+    // 비운 기록 객체를 남기고(Saved 목록에는 안 보이고, 그 맵을 다시 받으면 GD가 기록을 새 객체로 옮긴다), 없으면 지운다.
+    void giveBack(int id, bool played) {
         auto found = borrowed.find(id);
         if (found == borrowed.end()) return;
+        auto const entry = std::move(found->second);
         borrowed.erase(found);
-        if (keepSaved.contains(id)) return;  // (그 사이 LIVE에서 직접 플레이: 플레이어의 것)
+        if (!entry.ours || keepSaved.contains(id)) return;  // (그 사이 LIVE에서 직접 플레이한 맵도 플레이어의 것)
         auto* saved = savedLevels();
         auto const key = savedKey(saved, id);
         if (key.empty()) return;
-        saved->removeObjectForKey(std::string(key));
-        unsaved[id] = key;
-        log::info("Versus map {}: out of GD's Saved again after the battle (it was not there before)", id);
+        Ref<GJGameLevel> const there = static_cast<GJGameLevel*>(saved->objectForKey(std::string(key)));
+        if (!listed(there.data())) return;
+        if (!played && !entry.played) {
+            if (entry.replaced)
+                records[id] = entry.replaced;
+            else
+                records.erase(id);
+            putBack(saved, id, key);
+            return;
+        }
+        records.erase(id);
+        hidden.erase(id);
+        if (versus::keepPlayedMaps()) {
+            log::info("Versus map {}: stays in GD's Saved (Keep map in Saved is on)", id);
+            return;
+        }
+        GameLevelManager::sharedState()->deleteLevel(there.data());
+        forget(id);
+        auto* left = savedObject(saved, id);
+        if (left)
+            log::info("Versus map {}: out of GD's Saved list after the battle; GD keeps its records ({}%, {} attempts) "
+                      "and brings them back when the map is downloaded again", id, left->m_normalPercent.value(),
+                      left->m_attempts.value());
+        else
+            log::info("Versus map {}: out of GD's Saved after the battle (no progress on it for GD to keep)", id);
     }
 
 private:
-    // 예약된 레벨을 GD Saved 목록에서 실제로 제거한다.
+    // 예약된 레벨을 GD Saved 목록에서 실제로 내린다.
     void unsaveNow() {
         if (unsaveSoon.empty()) return;
         auto* saved = savedLevels();
@@ -559,9 +722,9 @@ private:
             if (!saved || keepSaved.contains(id)) continue;
             auto const key = savedKey(saved, id);
             if (key.empty()) continue;
-            saved->removeObjectForKey(std::string(key));
-            unsaved[id] = key;
-            log::info("Versus map {}: taken out of GD's Saved (downloaded only for Versus)", id);
+            // (그 자리에 다른 객체가 있으면 - 그 사이 GD가 이 맵을 다시 받았다 - 건드리지 않는다)
+            if (saved->objectForKey(std::string(key)) != value.data()) continue;
+            putBack(saved, id, key);
         }
     }
 
@@ -604,10 +767,7 @@ public:
         // 응답 콜백 없이 레벨이 생겼으면(GD가 받은 레벨을 저장해 두었다) 그 요청은 받은 것으로 친다.
         if (value && pending && pendingID == current->id) {
             pending = false;
-            if (auto saved = wasSaved.find(pendingID); saved != wasSaved.end()) {
-                if (!saved->second) dropSoon(pendingID, value);
-                wasSaved.erase(saved);
-            }
+            settle(pendingID, value);
             if (platformer(value)) {
                 finish(false, versus::kPlatformerMapMessage);
                 return;
@@ -628,16 +788,15 @@ public:
                 return;
             }
             if (now < levelRetryAt) return;
-            auto* manager = GameLevelManager::sharedState();
             pending = true;
             pendingID = current->id;
             pendingKey = versus::gdnet::downloadKey(pendingID);
             pendingSince = now;
             requestGeneration = generation;
             ++levelAttempts;
-            // GD Saved에 있었는지는 새로 보내는 요청에서만 다시 본다(이미 받는 중인 요청에 기대면 처음 값을 둔다).
+            // GD Saved의 상태는 새로 보내는 요청에서만 다시 본다(이미 받는 중인 요청에 기대면 처음 값을 둔다).
             if (!versus::gdnet::active(pendingKey) || !wasSaved.contains(pendingID))
-                wasSaved[pendingID] = manager->getSavedLevel(pendingID) != nullptr;
+                wasSaved[pendingID] = prior(pendingID);
             if (!versus::gdnet::download(pendingID, this))
                 log::info("Versus map {}: GD is already downloading it; waiting for that answer", pendingID);
             return;
@@ -1034,20 +1193,41 @@ void ensureMapCached(int64_t id, Done callback, AudioNeed need, bool prefetch, b
     if (keepSaved) Cache::get().keep(static_cast<int>(id));
     Cache::get().add(static_cast<int>(id), std::move(callback), need, prefetch);
 }
-// 별·오브(진짜 맵): 대결 동안만 이 맵을 GD Saved에 둔다 / 대결 뒤 원래 없던 맵이면 다시 뺀다.
-void borrowSaved(int64_t id) {
-    if (id > 0 && id <= std::numeric_limits<int>::max()) Cache::get().borrow(static_cast<int>(id));
+// 별·오브(진짜 맵): 대결에 쓸 레벨 / 대결 동안 GD Saved에 둔다 / 대결 뒤에 정리한다.
+GJGameLevel* realMapLevel(int64_t id) {
+    return id > 0 && id <= std::numeric_limits<int>::max() ? Cache::get().real(static_cast<int>(id)) : nullptr;
 }
-void giveBackSaved(int64_t id) {
-    if (id > 0 && id <= std::numeric_limits<int>::max()) Cache::get().giveBack(static_cast<int>(id));
+GJGameLevel* borrowSaved(int64_t id) {
+    return id > 0 && id <= std::numeric_limits<int>::max() ? Cache::get().borrow(static_cast<int>(id)) : nullptr;
 }
-// 레벨을 GD Saved에서 곧 뺄 예약.
+void giveBackSaved(int64_t id, bool played) {
+    if (id > 0 && id <= std::numeric_limits<int>::max()) Cache::get().giveBack(static_cast<int>(id), played);
+}
+// "플레이한 맵을 Saved에 남기기" 설정. 기본값은 꺼짐.
+bool keepPlayedMaps() {
+    return Mod::get()->getSavedValue<bool>("rewards-keep-saved", false);
+}
+void setKeepPlayedMaps(bool value) {
+    Mod::get()->setSavedValue<bool>("rewards-keep-saved", value);
+}
+// GD의 레벨 화면에 넘길 레벨. 데이터 없는 레벨은 GD의 검색 결과와 같은 종류(SearchResult)로 만든다: GD는 그런 레벨의
+// 화면을 열면 바로 내려받는다. Saved 종류로 만들면 GD가 "저장해 둔 레벨의 데이터를 다시 받기"(업데이트 확인)로 처리할 수
+// 있고, 그 응답은 GD Saved에 그 레벨이 있어야 받아들여서 실패한다(1.2.0 전의 View Map이 그랬다).
+GJGameLevel* levelForGdPage(int64_t id, std::string const& name) {
+    if (id <= 0 || id > std::numeric_limits<int>::max()) return nullptr;
+    if (auto* saved = Cache::get().opened(static_cast<int>(id))) return saved;
+    auto* level = GJGameLevel::create();
+    level->m_levelID = static_cast<int>(id);
+    level->m_levelName = name;
+    level->m_levelType = GJLevelType::SearchResult;
+    return level;
+}
+// 레벨을 GD Saved 목록에서 곧 내릴 예약.
 void dropFromSaved(int64_t id, GJGameLevel* level) {
     if (id > 0 && id <= std::numeric_limits<int>::max()) Cache::get().dropSoon(static_cast<int>(id), level);
 }
-bool inGdSaved(int64_t id) {
-    auto* manager = GameLevelManager::sharedState();
-    return id > 0 && id <= std::numeric_limits<int>::max() && manager && manager->getSavedLevel(static_cast<int>(id));
+bool savedBeforeDownload(int64_t id) {
+    return id > 0 && id <= std::numeric_limits<int>::max() && Cache::get().before(static_cast<int>(id));
 }
 // 배틀 화면에서 처음 쓸 때 끊김이 없도록 폰트와 스프라이트를 미리 로드한다.
 void preloadBattleAssets() {

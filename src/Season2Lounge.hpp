@@ -31,9 +31,10 @@ bool owns(GJBaseGameLayer const* layer);
 PlayLayer* realPlayLayer();
 void release();
 // 호스트에 장식 노드(배지, 장식, 군중, 안내판)를 연결한다. crowdInLevel: 군중을 레벨 좌표계에 넣는지.
+// setCrowd의 top은 군중의 말풍선 층: 군중과 같은 좌표계(같은 부모)의 맨 위에 붙여 맵의 구조물에 가려지지 않게 한다.
 void setBadge(cocos2d::CCNode* host, cocos2d::CCNode* badge);
 void setDecor(cocos2d::CCNode* host, cocos2d::CCNode* decor);
-void setCrowd(cocos2d::CCNode* host, cocos2d::CCNode* crowd);
+void setCrowd(cocos2d::CCNode* host, cocos2d::CCNode* crowd, cocos2d::CCNode* top = nullptr);
 bool crowdInLevel(cocos2d::CCNode* host);
 void setBillboard(cocos2d::CCNode* host, cocos2d::CCNode* board);
 // 내 플레이어의 위치 / 회전 / 방향 (pose), 레벨 좌표 -> 호스트 좌표 변환 (toHost).

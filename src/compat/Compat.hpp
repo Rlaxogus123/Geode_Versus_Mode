@@ -11,6 +11,7 @@
 #include <Geode/ui/ScrollLayer.hpp>
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -48,6 +49,27 @@ void forgetMusicRequest(MusicDownloadManager* music, char const* key);
 // GD의 음악 / 효과음 라이브러리 정보를 아직 안 읽었으면 읽는다.
 void loadAudioLibraries(MusicDownloadManager* music);
 void storePendingUserCoin(GameStatsManager* stats, char const* key);
+
+// 레벨 객체에 남는 플레이 기록 가운데 GD 버전에 따라 있는 것. GD 2.2091의 공식 Death Tracker가 레벨에 쓰는 값이다
+// (사망 분포, 세션, 플레이 시간, 클리어 횟수, 연습 시도 수, 업로드 대기 표시). keepTrackerRecords는 지금 값을 보관하고
+// restoreTrackerRecords는 그 값으로 되돌린다. 사망 위치(death markers)는 여기 없다: PlayLayer가 모아 두었다가 한꺼번에
+// 레벨에 쓰므로 DeathCellScope가 따로 지킨다. GD 2.2081에는 이런 기록이 없다(빈 값).
+struct TrackerRecords;
+std::shared_ptr<TrackerRecords const> keepTrackerRecords(GJGameLevel* level);
+void restoreTrackerRecords(GJGameLevel* level, TrackerRecords const& records);
+// 사망 처리(PlayLayer::destroyPlayer)를 감싼다: 그 사망이 Death Tracker의 사망 위치 목록에 남지 않게, 들어올 때의
+// 목록을 나갈 때 되돌린다. GD는 사망마다 위치를 PlayLayer의 목록에 넣고, 일시정지 / 클리어 / 나가기 때 그 목록을
+// 통째로 레벨에 쓴다. layer가 nullptr이면 아무것도 하지 않는다. GD 2.2081에는 목록이 없다.
+class DeathCellScope {
+    PlayLayer* m_layer = nullptr;
+    std::shared_ptr<void> m_kept;
+
+public:
+    explicit DeathCellScope(PlayLayer* layer);
+    ~DeathCellScope();
+    DeathCellScope(DeathCellScope const&) = delete;
+    DeathCellScope& operator=(DeathCellScope const&) = delete;
+};
 
 // 색 채널 (없으면 nullptr일 수 있다).
 ColorAction* colorAction(GJEffectManager* effects, int channel);
