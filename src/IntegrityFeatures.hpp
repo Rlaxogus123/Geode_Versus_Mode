@@ -84,6 +84,26 @@ inline constexpr std::array<CheatFeature, 5> kBannedMods{{
     {"peony.silicate", "Silicate"},
     {"decks.echo", "Echo"},  // 1.0.8: 리플레이 봇(노클립 등), 켜져 있기만 해도
 }};
+// 모드 ID 대신 이름으로 찾는 금지 모드 (만든 사람이 누구든). key는 서버에 보내는 고정된 기능 키다.
+inline constexpr std::array<CheatFeature, 1> kBannedModNames{{
+    {"preview-mode", "Preview Mode"},  // 1.3.0: 리플레이 기능이 있는 모드, 켜져 있기만 해도
+}};
+// 비교용 이름: 영문자와 숫자만 소문자로 남긴다 ("Preview Mode" = "preview-mode" = "PreviewMode").
+inline std::string plainModName(std::string_view text) {
+    std::string result;
+    for (char c : text)
+        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z'))
+            result.push_back(c);
+        else if (c >= 'A' && c <= 'Z')
+            result.push_back(static_cast<char>(c - 'A' + 'a'));
+    return result;
+}
+// 이 모드(ID "개발자.모드", 표시 이름)가 이름으로 금지된 모드인지. ID의 모드 부분이나 표시 이름이 같으면 맞다.
+inline bool bannedByName(CheatFeature const& banned, std::string_view id, std::string_view name) {
+    auto const want = plainModName(banned.name);
+    auto const dot = id.rfind('.');
+    return plainModName(name) == want || plainModName(dot == std::string_view::npos ? id : id.substr(dot + 1)) == want;
+}
 // 더 이상 금지하지 않지만 과거 기록을 표시하기 위해 이름만 유지하는 모드.
 inline constexpr std::array<CheatFeature, 1> kRetiredBannedMods{{
     {"zsa.percentage-toggle", "Percentage Toggle"},
@@ -121,6 +141,8 @@ inline std::string_view featureName(std::string_view code, std::string_view key)
         return prismGameplayCheatName(key);
     } else if (code == kBannedModEnabled) {
         for (auto const& mod : kBannedMods)
+            if (mod.key == key) return mod.name;
+        for (auto const& mod : kBannedModNames)
             if (mod.key == key) return mod.name;
         for (auto const& mod : kRetiredBannedMods)
             if (mod.key == key) return mod.name;

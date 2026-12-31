@@ -771,8 +771,8 @@ void rankedTitleGradient(CCLabelBMFont* title) {
     }
 }
 
-// 충격 연출: 커지며 사라지는 링과 사방으로 튀는 사각 불꽃.
-void rankedImpact(CCNode* parent, CCPoint at, float radius = 60.f) {
+// 충격 연출: time초 동안 커지며 사라지는 링과 사방으로 튀는 사각 불꽃.
+void rankedImpact(CCNode* parent, CCPoint at, float radius = 60.f, float time = .5f) {
     auto* ring = CCDrawNode::create();
     constexpr int count = 28;
     for (int i = 0; i < count; ++i) {
@@ -784,7 +784,7 @@ void rankedImpact(CCNode* parent, CCPoint at, float radius = 60.f) {
     ring->setScale(.12f);
     parent->addChild(ring, 30);
     ring->runAction(CCSequence::create(
-        CCSpawn::create(CCEaseExponentialOut::create(CCScaleTo::create(.5f, 1.6f)), CCFadeOut::create(.5f), nullptr),
+        CCSpawn::create(CCEaseExponentialOut::create(CCScaleTo::create(time, 1.6f)), CCFadeOut::create(time), nullptr),
         CCRemoveSelf::create(), nullptr));
     for (int i = 0; i < 18; ++i) {
         auto* spark = CCDrawNode::create();
@@ -795,10 +795,10 @@ void rankedImpact(CCNode* parent, CCPoint at, float radius = 60.f) {
         float angle = i * 6.2831853f / 18.f;
         CCPoint offset{std::cos(angle) * radius * (1.f + (i % 3) * .4f),
                        std::sin(angle) * radius * (1.f + (i % 3) * .4f)};
-        spark->runAction(
-            CCSequence::create(CCSpawn::create(CCEaseExponentialOut::create(CCMoveBy::create(.55f, offset)),
-                                               CCRotateBy::create(.55f, 180.f), CCFadeOut::create(.55f), nullptr),
-                               CCRemoveSelf::create(), nullptr));
+        spark->runAction(CCSequence::create(
+            CCSpawn::create(CCEaseExponentialOut::create(CCMoveBy::create(time + .05f, offset)),
+                            CCRotateBy::create(time + .05f, 180.f), CCFadeOut::create(time + .05f), nullptr),
+            CCRemoveSelf::create(), nullptr));
     }
 }
 

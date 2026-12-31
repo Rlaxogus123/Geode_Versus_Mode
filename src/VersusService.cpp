@@ -967,6 +967,7 @@ RankedResult parseRankedResult(Json const& value) {
     result.lossReduction = std::clamp(value["lossReduction"].asDouble().unwrapOr(0.), 0., 1.);
     result.fullLoss = static_cast<int>(std::clamp<int64_t>(intAt(value, "fullLoss"), -10000, 0));
     result.duel = boolAt(value, "duel");
+    result.rerolled = boolAt(value, "rerolled");
     return result;
 }
 // 듀얼 요청 파싱. id가 없으면 없는 것으로 본다.
@@ -1007,7 +1008,8 @@ RankedDodge parseDodge(Json const& source) {
     dodge.penaltyDelta = number("penaltyDelta", 0);
     dodge.blockedUntil = intAt(source, "blockedUntil");
     dodge.penaltyAt = intAt(source, "penaltyAt");
-    dodge.season2 = intAt(source, "season", 1) == 2;
+    dodge.season = static_cast<int>(std::clamp<int64_t>(intAt(source, "season", 1), 1, 999));
+    dodge.season2 = dodge.season >= 2;
     dodge.penaltyCup = stringAt(source, "penaltyCup");
     return dodge;
 }
@@ -1201,6 +1203,7 @@ RankedState parseRankedState(Json const& value) {
     result.cup = stringAt(value, "cup");
     result.ratingMax = static_cast<int>(intAt(value, "ratingMax"));
     result.matchCup = stringAt(value, "matchCup");
+    result.closed = stringAt(value, "closed");
     return result;
 }
 // 방 비밀번호 형식 검사.
@@ -1454,10 +1457,12 @@ void request(std::string method, std::string path, Json body, Response callback,
         if (auto season = response.header("X-Versus-Season")) {
             std::string const text(*season);
             auto const comma = text.find(',');
-            if (comma != std::string::npos) {
+            // 종료 시각 0 = 종료일 미정 (시즌 3)
+            if (comma != std::string::npos && comma + 1 < text.size() && text[comma + 1] >= '0' &&
+                text[comma + 1] <= '9') {
                 auto const number = std::strtol(text.substr(0, comma).c_str(), nullptr, 10);
                 auto const endsAt = std::strtoll(text.substr(comma + 1).c_str(), nullptr, 10);
-                if (number > 0 && number < 1000 && endsAt > 0) {
+                if (number > 0 && number < 1000 && endsAt >= 0) {
                     state().season = static_cast<int>(number);
                     state().seasonEndsAt = endsAt;
                 }
@@ -2478,14 +2483,30 @@ std::string maintenanceTimeLeft(MaintenanceInfo const& info, int64_t serverNow) 
     return fmt::format("Back in about {} min.", (seconds + 59) / 60);
 }
 
-// 시즌 종료까지 남은 시간 문구 (일 hh:mm:ss).
+// 시즌 종료까지 남은 시간 문구 (일 hh:mm:ss). 종료일이 정해지지 않았으면 그렇게 적는다.
 std::string seasonTimeLeft(int season, int64_t endsAt, int64_t serverNow) {
+    if (endsAt <= 0) return fmt::format("SEASON {}  -  END DATE TBD", season);
     auto const left = endsAt - serverNow;
     if (left <= 0) return fmt::format("SEASON {} HAS ENDED", season);
     auto const seconds = left / 1000;
     auto const days = seconds / 86400, hours = seconds / 3600 % 24, minutes = seconds / 60 % 60;
     return fmt::format("SEASON {} ENDS IN {} {} {:02}:{:02}:{:02}", season, days, days == 1 ? "Day" : "Days", hours,
                        minutes, seconds % 60);
+}
+// 컵 id의 "s<번호>-" 접두사가 시즌이다 (시즌 2의 컵에는 접두사가 없다).
+int cupSeason(std::string_view cup) {
+    if (cup.empty()) return 1;
+    int season = 0;
+    size_t at = 1;
+    if (cup.front() == 's')
+        for (; at < cup.size() && at < 4 && cup[at] >= '0' && cup[at] <= '9'; ++at) season = season * 10 + (cup[at] - '0');
+    return season > 2 && at < cup.size() && cup[at] == '-' ? season : 2;
+}
+std::string cupKind(std::string_view cup) {
+    return std::string(cupSeason(cup) > 2 ? cup.substr(cup.find('-') + 1) : cup);
+}
+std::string seasonCup(int season, std::string_view kind) {
+    return season > 2 ? fmt::format("s{}-{}", season, kind) : std::string(kind);
 }
 
 // Group 방 로직, 디버그용 봇 전투, 디버그 방은 별도 파일로 나누어 이 번역 단위에 포함한다.
@@ -4889,7 +4910,7 @@ void Service::joinRankedQueue(RankedStateCallback callback) {
 // Ranked 듀얼(친선 도전) 관련 요청들. Season 2에서는 컵 경로(rankedPath)와 전용 엔드포인트를 쓴다.
 void Service::challengeRanked(std::string targetUid, bool anonymous, RankedStateCallback callback) {
     if (!state().rankedCup.empty()) {
-        callback(std::nullopt, "Duels are not part of Season 2 yet.");
+        callback(std::nullopt, "Duels are not available here.");
         return;
     }
     refreshLocalProfile();
@@ -4922,7 +4943,7 @@ void Service::cancelDuel(std::string requestId, RankedStateCallback callback) {
 void Service::challengeSeason2(std::string targetUid, std::string cup, std::string tierName,
                                RankedStateCallback callback) {
     if (state().rankedCup.empty()) {
-        callback(std::nullopt, "Open a Season 2 cup first.");
+        callback(std::nullopt, "Open a cup first.");
         return;
     }
     refreshLocalProfile();
@@ -4935,7 +4956,7 @@ void Service::challengeSeason2(std::string targetUid, std::string cup, std::stri
 }
 void Service::setRankedDuels(bool enabled, RankedStateCallback callback) {
     if (!state().rankedCup.empty()) {
-        callback(std::nullopt, "Duels are not part of Season 2 yet.");
+        callback(std::nullopt, "Duels are not available here.");
         return;
     }
     auto body = Json::object();
@@ -5843,7 +5864,7 @@ std::vector<Season2DuelPlayer> parseSeason2DuelPlayers(Json const& value) {
 void Service::searchSeason2Duel(std::string name,
                                 std::function<void(std::vector<Season2DuelPlayer>, std::string)> callback) {
     if (state().rankedCup.empty()) {
-        callback({}, "Open a Season 2 cup first.");
+        callback({}, "Open a cup first.");
         return;
     }
     auto body = Json::object();
@@ -5859,7 +5880,7 @@ void Service::searchSeason2Duel(std::string name,
 }
 void Service::recentSeason2Duels(std::function<void(std::vector<Season2DuelPlayer>, std::string)> callback) {
     if (state().rankedCup.empty()) {
-        callback({}, "Open a Season 2 cup first.");
+        callback({}, "Open a cup first.");
         return;
     }
     moderationRequest("GET", rankedPath("duel/recent"), {},

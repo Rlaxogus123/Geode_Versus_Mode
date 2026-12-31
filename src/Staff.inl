@@ -76,7 +76,8 @@ std::string modLogTitle(ModLogEntry const& entry) {
 }
 // 1.0.8: 컵 id 를 로그에 쓸 이름으로 (Season2.inl 은 이 파일 뒤에 포함된다).
 std::string season2CupLabel(std::string const& cup) {
-    return cup == "demon" ? "Demon Cup" : cup == "standard" ? "Standard Cup" : cup;
+    auto const kind = cupKind(cup);
+    return kind == "demon" ? "Demon Cup" : kind == "standard" ? "Standard Cup" : cup;
 }
 // 로그 항목의 상세 한 줄: 밴 기간과 만료 시각, 취소/환불된 랭크 매치 수, 처리된 신고 수,
 // 레이팅 변동, 도지 스택 변화 등 action 별로 다른 내용을 만든다.

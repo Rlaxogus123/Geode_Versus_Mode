@@ -3,20 +3,22 @@
 // Season2TiersPopup은 TIERS / LIVES / R+ POINTS 세 페이지로 규칙을 보여 주는 팝업,
 // Season2Layer는 두 컵 카드(티어, 레이팅, 접속자 수, PLAY)를 보여 주는 화면이다.
 // 컵 ID를 표시 이름으로 바꾼다. 컵별 티어 이미지 / 왕관 / 패널 색 / 창 프레임은 아래 도우미들이 정한다.
+// 모두 컵의 종류(cupKind)로 정한다: 시즌 2의 "demon"과 시즌 3의 "s3-demon"은 같은 모양이다.
 std::string season2CupName(std::string const& cup) {
-    return cup == "demon" ? "Demon Cup" : cup == "standard" ? "Standard Cup" : cup;
+    auto const kind = cupKind(cup);
+    return kind == "demon" ? "Demon Cup" : kind == "standard" ? "Standard Cup" : cup;
 }
 std::string season2CupArt(std::string const& cup) {
-    return cup == "demon" ? "Extreme Demon" : "Insane";
+    return cupKind(cup) == "demon" ? "Extreme Demon" : "Insane";
 }
 char const* season2CupCrown(std::string const& cup) {
-    return cup == "demon" ? "gj_weeklyCrown_001.png" : "gj_dailyCrown_001.png";
+    return cupKind(cup) == "demon" ? "gj_weeklyCrown_001.png" : "gj_dailyCrown_001.png";
 }
 ccColor3B season2CupPanel(std::string const& cup) {
-    return cup == "demon" ? ccc3(84, 84, 84) : ccc3(153, 85, 51);
+    return cupKind(cup) == "demon" ? ccc3(84, 84, 84) : ccc3(153, 85, 51);
 }
 char const* season2CupWindow(std::string const& cup) {
-    return cup == "demon" ? "GJ_square05.png" : "GJ_square01.png";
+    return cupKind(cup) == "demon" ? "GJ_square05.png" : "GJ_square01.png";
 }
 // 왕관 이미지를 카드 위로 얼마나 튀어나오게 놓아야 하는지(높이)를 계산한다. sink는 카드에 잠기는 비율, drop은 추가로 내리는 값.
 float season2CrownAbove(char const* frame, float width, float sink, float drop) {
@@ -74,12 +76,12 @@ float season2CrownSeam(char const* frame) {
     return seam;
 }
 char const* season2CupTrophy(std::string const& cup) {
-    return cup == "demon" ? "rankIcon_top500_001.png" : "rankIcon_top10_001.png";
+    return cupKind(cup) == "demon" ? "rankIcon_top500_001.png" : "rankIcon_top10_001.png";
 }
 // 컵 이름 글자에 가로 방향 색 변화를 입힌다: 앞 60%는 기본색, 이후 끝색으로 섞는다.
 void season2CupColours(CCLabelBMFont* text, std::string const& cup) {
     if (!text || !text->getChildren()) return;
-    bool const demon = cup == "demon";
+    bool const demon = cupKind(cup) == "demon";
     ccColor3B const main = demon ? ccc3(206, 210, 222) : ccc3(255, 214, 58);
     ccColor3B const end = demon ? ccc3(64, 156, 255) : ccc3(255, 64, 48);
     float const width = std::max(1.f, text->getContentSize().width);
@@ -940,6 +942,7 @@ public:
     }
 };
 
+// 랭크 컵 고르기 화면. 시즌 2의 화면을 그대로 쓰고, 컵과 제목만 서버가 알려 준 시즌을 따른다.
 class Season2Layer final : public SceneLayer {
     // 컵 카드 하나에 속한 노드 모음 (face: 티어 이미지, status: 레이팅 또는 배치 진행 문구, online: 접속자 수 등).
     struct Card {
@@ -959,6 +962,7 @@ class Season2Layer final : public SceneLayer {
     CCMenuItemSpriteExtra* m_starsOrbs = nullptr;
     float m_starsOrbsWidth = 0.f;  // 두 왕관 사이에 들어가는 폭
     bool m_loaded = false;
+    int m_season = kSeasonDefault;  // 이 화면이 보여 주는 시즌 (열려 있는 동안 바뀌면 다시 연다)
     float m_refresh = 0.f;
     CCLabelBMFont* m_downloads = nullptr;
     CCMenuItemSpriteExtra* m_retry = nullptr;
@@ -974,8 +978,9 @@ class Season2Layer final : public SceneLayer {
         if (auto* background = typeinfo_cast<MovingBackground*>(getChildByID("versus-default-background"_spr)))
             background->tint(s2::kBase, s2::kTiles, s2::kTileOpacity);
         auto const w = m_window.width, h = m_window.height;
-        auto* heading =
-            label(this, "RANKED SEASON 2", {w / 2.f, h - 24.f}, .9f, w - 120.f, ccWHITE, false, "gjFont46.fnt");
+        m_season = std::max(2, Service::get().season());
+        auto* heading = label(this, fmt::format("RANKED SEASON {}", m_season), {w / 2.f, h - 24.f}, .9f, w - 120.f,
+                              ccWHITE, false, "gjFont46.fnt");
         heading->setID("ranked-season2-heading"_spr);
         rankedTitleGradient(heading);
         float const cardW = std::min(250.f, (w - 60.f) / 2.f);
@@ -986,12 +991,12 @@ class Season2Layer final : public SceneLayer {
         float const left = (w - 2.f * cardW - gap) / 2.f,
                     bottom = std::max(
                         0.f, std::min((space - cardH - crownAbove) / 2.f + kRaise, space - cardH - crownAbove - 2.f));
-        static constexpr char const* cups[] = {"standard", "demon"};
+        static constexpr char const* kinds[] = {"standard", "demon"};
         for (int i = 0; i < 2; ++i) {
             auto& card = m_cards[i];
-            card.cup = cups[i];
+            card.cup = seasonCup(m_season, kinds[i]);
             card.root = panel(this, {left + i * (cardW + gap), bottom}, {cardW, cardH}, false);
-            card.root->setID(fmt::format("season2-cup-{}", card.cup));
+            card.root->setID(fmt::format("season2-cup-{}", kinds[i]));
             if (auto* back = card.root->getChildByType<NineSlice*>(0)) back->removeFromParent();
             auto* window = NineSlice::create(season2CupWindow(card.cup));
             window->setContentSize({cardW, cardH});
@@ -1041,7 +1046,7 @@ class Season2Layer final : public SceneLayer {
             card.root->addChild(card.tier, 4);
             card.rank = label(this, "", {left + i * (cardW + gap) + cardW / 2.f, bottom - kRankBelow}, .34f,
                               cardW - 16.f, kIce, false, "bigFont.fnt");
-            card.rank->setID(fmt::format("season2-cup-rank-{}", card.cup));
+            card.rank->setID(fmt::format("season2-cup-rank-{}", kinds[i]));
             card.dot = CCDrawNode::create();
             card.dot->setPosition({14.f, cardH - 14.f});
             card.root->addChild(card.dot, 4);
@@ -1058,13 +1063,13 @@ class Season2Layer final : public SceneLayer {
             card.play->setPosition({cardW / 2.f, 22.f});
             actions->addChild(card.play);
             card.play->setTag(i);
-            card.play->setID(fmt::format("season2-play-{}", card.cup));
+            card.play->setID(fmt::format("season2-play-{}", kinds[i]));
             enabled(card.play, false);
             // 1.0.8: PLAY 오른쪽 아래 구석의 돋보기 = 이 컵의 맵 밴 목록.
             card.bans = iconButton(actions, this, menu_selector(Season2Layer::onMapBans), "gj_findBtnOff_001.png",
                                    {cardW - kBansInset, 22.f}, kBansSize);
             card.bans->setTag(i);
-            card.bans->setID(fmt::format("season2-map-bans-{}", card.cup));
+            card.bans->setID(fmt::format("season2-map-bans-{}", kinds[i]));
             card.bans->setVisible(Service::get().isAdmin());
         }
         auto* tools = menu(this);
@@ -1240,9 +1245,19 @@ class Season2Layer final : public SceneLayer {
         card.dot->drawDot({0.f, 0.f}, 3.2f,
                           count < 0 ? ccColor4F{.45f, .5f, .6f, 1.f} : ccColor4F{.3f, 1.f, .45f, 1.f});
     }
+    // 이 화면이 열려 있는 동안 시즌이 바뀌면(서버가 알려 준다) 새 시즌의 컵으로 화면을 다시 연다. 바뀌었으면 true.
+    bool followSeason() {
+        if (std::max(2, Service::get().season()) == m_season) return false;
+        if (!m_resultTest && CCDirector::sharedDirector()->getRunningScene() == getParent()) {
+            m_transitioning = true;
+            showSeason2();
+        }
+        return true;
+    }
     // 1초마다 호출되어 10초가 지나면 서버 정보를 다시 요청한다.
     void tick(float dt) {
-        if (m_transitioning || !m_loaded) return;
+        // (첫 응답을 기다리는 동안 시즌이 바뀌었어도 다시 열리도록 m_loaded보다 먼저 본다)
+        if (m_transitioning || followSeason() || !m_loaded) return;
         if ((m_refresh += dt) < 10.f) return;
         m_refresh = 0.f;
         refresh();
@@ -1252,7 +1267,7 @@ class Season2Layer final : public SceneLayer {
         Service::get().fetchSeason2Home(
             [self = Weak<Season2Layer>(this)](std::vector<Season2Cup> cups, std::string error) {
                 auto owner = self.lock();
-                if (!owner || owner->m_transitioning) return;
+                if (!owner || owner->m_transitioning || owner->followSeason()) return;
                 owner->apply(cups, error);
             });
     }

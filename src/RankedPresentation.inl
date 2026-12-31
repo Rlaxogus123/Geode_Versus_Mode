@@ -503,8 +503,9 @@ public:
     }
     // 컵 종류에 따라 내 티어 아래/위로 몇 단계를 보일지 정하고, 티어 컷오프 목록을 받아 구간을 다시 계산한다.
     void setSeason2Tiers(Season2Tiers const& tiers) {
-        m_s2Below = tiers.cup == "demon" ? 4 : 3;
-        m_s2Above = tiers.cup == "demon" ? 5 : 4;
+        bool const demon = cupKind(tiers.cup) == "demon";
+        m_s2Below = demon ? 4 : 3;
+        m_s2Above = demon ? 5 : 4;
         m_s2Tiers.clear();
         for (auto const& tier : tiers.tiers) m_s2Tiers.emplace_back(tier.minRating, tier.tier);
         std::sort(m_s2Tiers.begin(), m_s2Tiers.end());
@@ -587,7 +588,7 @@ public:
     // 따른 matchmakingRange로 계산), 듀얼 토글을 맞춘다. 0.2초마다: 로스터가 바뀌었는지
     // 시그니처 문자열로 비교해 바뀐 경우에만 아바타를 다시 놓는다.
     void refresh(RankedState const& state, float dt, uint64_t revision = 0) {
-        bool const season2 = state.season == 2;
+        bool const season2 = state.season >= 2;  // 컵 화면 (시즌 2부터)
         if (season2) {
             m_options->setVisible(false);
             if (m_duelLabel) m_duelLabel->setVisible(false);

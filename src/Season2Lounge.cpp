@@ -255,7 +255,8 @@ public:
         static auto* instance = make(kDemonLoungeLevelID, kDemonCacheFile, &standard());
         return *instance;
     }
-    static LoungeMap& of(std::string_view cup) { return cup == "demon" ? demon() : standard(); }
+    // (라운지 맵은 컵의 종류로 정해진다: 시즌이 바뀌어도 같은 맵)
+    static LoungeMap& of(std::string_view cup) { return cupKind(cup) == "demon" ? demon() : standard(); }
     int levelID() const { return m_levelID; }
     // 버전 확인을 시작한다 (진행 중이거나 최근에 확인했으면 건너뜀, force면 무시).
     void check(bool force = false) {
@@ -550,7 +551,7 @@ std::string levelData(std::string_view cup) {
             log::warn("Versus: season2-lounge.txt is not a platformer level; not used");
         }
         if (auto kept = LoungeMap::of(cup).kept(); !kept.empty()) return kept;
-        if (cup == "demon") {
+        if (cupKind(cup) == "demon") {
             log::warn("Versus: the Demon Cup's lounge map {} is not downloaded yet; the Standard Cup's is used",
                       kDemonLoungeLevelID);
             if (auto kept = LoungeMap::standard().kept(); !kept.empty()) return kept;

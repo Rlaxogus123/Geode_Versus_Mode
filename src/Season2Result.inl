@@ -83,13 +83,14 @@ class Season2ResultView final : public CCNode {
         scheduleUpdate();
         return true;
     }
-    // VICTORY / DEFEAT / DRAW 문구와 추가 안내 (듀얼은 레이팅 변화 없음, 연승 보너스,
+    // VICTORY / DEFEAT / DRAW(둘 다 REROLL한 판은 REROLL) 문구와 추가 안내 (듀얼은 레이팅 변화 없음, 연승 보너스,
     // 맵 경험으로 줄어든 손실). 배치 중이거나 공개 직전이면 레이팅 대신 진행 문구를 둔다.
     void buildMiddle() {
         auto const& result = m_result;
         float const top = m_size.height;
         auto* outcome = label(this,
-                              result.result == "win"    ? "VICTORY"
+                              result.rerolled           ? "REROLL"
+                              : result.result == "win"  ? "VICTORY"
                               : result.result == "loss" ? "DEFEAT"
                                                         : "DRAW",
                               {m_panelCenter, top - s2view::kOutcomeDrop}, .85f, m_size.width * .6f,
@@ -100,7 +101,10 @@ class Season2ResultView final : public CCNode {
         m_shielded = result.result == "loss" && result.lossReduction > 0. && result.fullLoss < 0;
         std::string extra;
         ccColor3B extraColor = ccc3(255, 160, 60);
-        if (result.duel) {
+        if (result.rerolled) {
+            extra = "NEW MAP  -  40% FEWER LIVES";
+            extraColor = ccc3(255, 214, 120);
+        } else if (result.duel) {
             extra = "NO RATING CHANGE";
             extraColor = kIce;
         } else if (result.result == "win" && result.winStreak >= 2 && result.streakBonus > 0.)
@@ -129,9 +133,9 @@ class Season2ResultView final : public CCNode {
             rankedGradient(m_ratingText, result.newTier);
         }
     }
-    // 맵 평가 투표 버튼 (맵 ID가 있고 투표 UI를 보여도 될 때만).
+    // 맵 평가 투표 버튼 (맵 ID가 있고 투표 UI를 보여도 될 때만. REROLL 카드는 금방 넘어가므로 없다).
     void buildVotes() {
-        if (!m_map || m_map->id <= 0 || !mapvotes::shown()) return;
+        if (!m_map || m_map->id <= 0 || !mapvotes::shown() || m_result.rerolled) return;
         float const x = m_voteX + s2view::kVoteShift;
         label(this, "HOW WAS THIS MAP?", {x, s2view::kVoteCaptionY}, s2view::kVoteCaption, s2view::kVoteW, kIce, false,
               "bigFont.fnt");

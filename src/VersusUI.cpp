@@ -50,6 +50,7 @@
 #include "GoatFace.hpp"
 #include "EditorPlaza.hpp"
 #include "Season2Result.hpp"
+#include "FaceOff.hpp"
 
 #include <Geode/Geode.hpp>
 #include <Geode/binding/CreatorLayer.hpp>
@@ -2986,17 +2987,19 @@ public:
 #include "RankedArt.inl"
 #include "Moderation.inl"
 
-// 프로필에서 고를 수 있는 시즌 항목 (cup: 빈 값=Season 1 전체, 그 외 Season 2 컵 이름).
+// 프로필에서 고를 수 있는 시즌 항목 (cup: 빈 값=Season 1 전체, 그 외 Season 2부터의 컵 id).
 struct ProfileSeason {
     std::string cup;
     std::string season, name;
 };
-// Season 2 접근 권한이 있으면 Season 2 STANDARD/DEMON 컵 항목을 목록에 추가한다.
+// Season 2 접근 권한이 있으면 Season 2부터 지금 시즌까지의 STANDARD/DEMON 컵 항목을 목록에 추가한다.
 std::vector<ProfileSeason> profileSeasons() {
     std::vector<ProfileSeason> seasons{{"", "S1", "ALL"}};
-    if (Service::get().season2Access()) {
-        seasons.push_back({"standard", "S2", "STANDARD"});
-        seasons.push_back({"demon", "S2", "DEMON"});
+    if (!Service::get().season2Access()) return seasons;
+    for (int season = 2; season <= std::max(2, Service::get().season()); ++season) {
+        auto const name = fmt::format("S{}", season);
+        seasons.push_back({seasonCup(season, "standard"), name, "STANDARD"});
+        seasons.push_back({seasonCup(season, "demon"), name, "DEMON"});
     }
     return seasons;
 }
@@ -3183,7 +3186,7 @@ class PlayerPopup : public ::versus::DeferredPopup {
     }
     static constexpr float kRankTextX = 183.f, kRankTextWidth = 191.f;
     static constexpr float kReasonX = 145.f, kReasonWidth = 120.f, kRowY = 103.f, kPickerX = 246.f, kPickerW = 48.f;
-    // 초기 UI 구성. 처음에 보여 줄 시즌은 Season 2 컵 중 현재 랭크 컵 쪽을 우선한다.
+    // 초기 UI 구성. 처음에 보여 줄 시즌은 지금 들어가 있는 랭크 컵, 없으면 가장 최근 시즌의 첫 컵이다.
     bool init(PlayerProfile profile) {
         if (!Popup::init(300.f, 270.f, "GJ_square02.png")) return false;
         m_profile = std::move(profile);
@@ -3206,8 +3209,13 @@ class PlayerPopup : public ::versus::DeferredPopup {
         m_winLine = label(m_mainLayer, "", {kReasonX, kRowY}, .36f, kReasonWidth, kIce, false, "chatFont.fnt");
         auto seasons = profileSeasons();
         size_t first = 0;
-        for (size_t i = 0; i < seasons.size(); ++i)
-            if (!seasons[i].cup.empty() && (first == 0 || seasons[i].cup == Service::get().rankedCup())) first = i;
+        for (size_t i = 1; i < seasons.size(); ++i) {
+            if (seasons[i].cup == Service::get().rankedCup()) {
+                first = i;
+                break;
+            }
+            if (cupSeason(seasons[i].cup) > cupSeason(seasons[first].cup)) first = i;
+        }
         std::string const cup = seasons[first].cup;
         if (auto* picker = SeasonPicker::create({kPickerX, kRowY}, std::move(seasons), first, kPickerW,
                                                 [self = Weak<PlayerPopup>(this)](ProfileSeason const& season) {
@@ -5883,6 +5891,7 @@ bool rankedBlockedByCheat() {
 #include "RankedPoints.inl"
 #include "Season2.inl"
 #include "Season2Plaza.inl"
+#include "Season3Match.inl"
 #include "Season2Match.inl"
 #include "Season2Result.inl"
 #include "Season2Duel.inl"
@@ -6204,8 +6213,8 @@ class MyDodgeLogPopup final : public ::versus::DeferredPopup {
         enabled(m_next, m_page + 1 < pages);
         text(
             m_rows,
-            ko ? "\xEB\x82\xB4 \xEC\x8B\x9C\xEC\xA6\x8C 2 \xEB\x8B\xB7\xEC\xA7\x80 \xEA\xB8\xB0\xEB\xA1\x9D (\xEC\xB5\x9C\xEA\xB7\xBC 90\xEC\x9D\xBC, \xEC\xB5\x9C\xEC\x8B\xA0\xEC\x88\x9C)"
-               : "Your Season 2 dodges (last 90 days, newest first)",
+            ko ? "\xEB\x82\xB4 \xEB\x8B\xB7\xEC\xA7\x80 \xEA\xB8\xB0\xEB\xA1\x9D (\xEC\xB5\x9C\xEA\xB7\xBC 90\xEC\x9D\xBC, \xEC\xB5\x9C\xEC\x8B\xA0\xEC\x88\x9C)"
+               : "Your dodges (last 90 days, newest first)",
             {kWidth / 2.f, 238.f}, 11.5f, kRowWidth, kMuted, {.5f, .5f});
         std::string status;
         if (m_loading && m_entries.empty())
@@ -6280,7 +6289,7 @@ public:
 
 // 닷지 규칙 안내 팝업. 현재 스택, 마지막 패널티, 규칙 목록을 보여 주고 한/영 전환을
 // 지원한다.
-// Season 1(Ranked)과 Season 2 규칙 문구가 서로 다르다.
+// Season 1(Ranked)과 Season 2 규칙 문구가 서로 다르다. (Season 3은 Season 2의 스택을 이어서 쓰고, 맵 밴 대신 뽑기)
 class DodgeInfoPopup final : public ::versus::DeferredPopup {
     RankedDodge m_dodge;
     bool m_penalty = false, m_isKorean = true;
@@ -6314,30 +6323,40 @@ class DodgeInfoPopup final : public ::versus::DeferredPopup {
     std::vector<std::string> rules() const {
         auto const& d = m_dodge;
         if (d.season2) {
+            bool const draws = d.season >= 3;  // 시즌 3: 맵 밴 대신 뽑기, 스택은 시즌 2에서 이어진다
             if (m_isKorean)
                 return {
                     "\xEC\xB0\xBE\xEC\x9D\x80 \xEB\xA7\xA4\xEC\xB9\x98\xEB\xA5\xBC \xEB\x8C\x80\xEA\xB2\xB0 \xEC\x8B\x9C\xEC\x9E\x91 \xEC\xA0\x84\xEC\x97\x90 \xEB\x82\x98\xEA\xB0\x80\xEB\xA9\xB4(\xEA\xB7\xB8\xEB\x95\x8C \xEC\x97\xB0\xEA\xB2\xB0\xEC\x9D\xB4 \xEB\x81\x8A\xEA\xB2\xA8\xEB\x8F\x84) = \xEB\x8B\xB7\xEC\xA7\x80 1. \xEB\x93\x80\xEC\x96\xBC\xEB\x8F\x84 \xED\x8F\xAC\xED\x95\xA8\xEB\x90\xA9\xEB\x8B\x88\xEB\x8B\xA4.",
-                    fmt::format(
-                        "\xEB\xA7\xB5 \xEB\xB0\xB4\xEC\x9C\xBC\xEB\xA1\x9C \xEB\xA7\xB5\xEC\x9D\xB4 \xEC\xA0\x95\xED\x95\xB4\xEC\xA7\x84 \xEB\x92\xA4\xEC\x97\x90 \xEB\x82\x98\xEA\xB0\x80\xEB\xA9\xB4 = \xEB\x8B\xB7\xEC\xA7\x80 {}.",
-                        d.afterMap),
+                    draws ? fmt::format(
+                                "\xEB\xA7\xB5\xEC\x9D\xB4 \xEB\xBD\x91\xED\x9E\x8C \xEB\x92\xA4\xEC\x97\x90 \xEB\x82\x98\xEA\xB0\x80\xEB\xA9\xB4 = \xEB\x8B\xB7\xEC\xA7\x80 {}.",
+                                d.afterMap)
+                          : fmt::format(
+                                "\xEB\xA7\xB5 \xEB\xB0\xB4\xEC\x9C\xBC\xEB\xA1\x9C \xEB\xA7\xB5\xEC\x9D\xB4 \xEC\xA0\x95\xED\x95\xB4\xEC\xA7\x84 \xEB\x92\xA4\xEC\x97\x90 \xEB\x82\x98\xEA\xB0\x80\xEB\xA9\xB4 = \xEB\x8B\xB7\xEC\xA7\x80 {}.",
+                                d.afterMap),
                     fmt::format(
                         "\xEB\x8B\xB7\xEC\xA7\x80 {}\xEA\xB0\x9C: \xEA\xB7\xB8 \xEB\xA7\xA4\xEC\xB9\x98 \xEC\xBB\xB5\xEC\x9D\x98 \xEB\xA0\x88\xEC\x9D\xB4\xED\x8C\x85\xEC\x9D\xB4 \xEB\x82\xB4 \xEB\xA0\x88\xEC\x9D\xB4\xED\x8C\x85\xEA\xB3\xBC \xEA\xB0\x99\xEC\x9D\x80 \xEC\x83\x81\xEB\x8C\x80\xEC\x97\x90\xEA\xB2\x8C {}\xED\x8C\x90 \xEC\xA7\x84 \xEB\xA7\x8C\xED\x81\xBC \xEB\x96\xA8\xEC\x96\xB4\xEC\xA7\x80\xEA\xB3\xA0, {}\xEB\xB6\x84 \xEB\x8F\x99\xEC\x95\x88 \xEB\x91\x90 \xEC\xBB\xB5 \xEB\xAA\xA8\xEB\x91\x90 \xEB\xA7\xA4\xEC\xB9\xAD\xEC\x9D\xB4 \xEB\xA7\x89\xED\x9E\x99\xEB\x8B\x88\xEB\x8B\xA4. \xEA\xB7\xB8 \xEB\x92\xA4 \xEC\x8A\xA4\xED\x83\x9D\xEC\x9D\x80 {}\xEB\xA1\x9C \xEB\x82\xA8\xEC\x8A\xB5\xEB\x8B\x88\xEB\x8B\xA4.",
                         d.limit, d.penaltyLosses, d.blockMinutes, std::max(0, d.limit - 1)),
-                    fmt::format(
-                        "\xEC\x8B\x9C\xEC\xA6\x8C 2 \xEB\xA7\xB5\xEC\x9D\x84 {}\xED\x8C\x90 \xEC\xA0\x95\xEC\x83\x81\xEC\xA0\x81\xEC\x9C\xBC\xEB\xA1\x9C \xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xED\x95\x98\xEB\xA9\xB4(\xEC\x8A\xB9\xC2\xB7\xED\x8C\xA8\xC2\xB7\xEB\xAC\xB4 \xEB\xAA\xA8\xEB\x91\x90, \xEB\x93\x80\xEC\x96\xBC \xEC\xA0\x9C\xEC\x99\xB8) \xEC\x8A\xA4\xED\x83\x9D\xEC\x9D\xB4 \xEC\x82\xAC\xEB\x9D\xBC\xEC\xA7\x91\xEB\x8B\x88\xEB\x8B\xA4.",
-                        d.clearMaps),
-                    "\xEC\x8B\x9C\xEC\xA6\x8C 2\xEC\x9D\x98 \xEB\x8B\xB7\xEC\xA7\x80 \xEC\x8A\xA4\xED\x83\x9D\xEC\x9D\x80 \xEC\x8B\x9C\xEC\xA6\x8C 1\xEA\xB3\xBC \xEB\x94\xB0\xEB\xA1\x9C\xEC\x9E\x85\xEB\x8B\x88\xEB\x8B\xA4.",
+                    draws ? fmt::format(
+                                "\xEB\x9E\xAD\xED\x81\xAC \xEB\xA7\xB5\xEC\x9D\x84 {}\xED\x8C\x90 \xEC\xA0\x95\xEC\x83\x81\xEC\xA0\x81\xEC\x9C\xBC\xEB\xA1\x9C \xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xED\x95\x98\xEB\xA9\xB4(\xEC\x8A\xB9\xC2\xB7\xED\x8C\xA8\xC2\xB7\xEB\xAC\xB4 \xEB\xAA\xA8\xEB\x91\x90, \xEB\x93\x80\xEC\x96\xBC \xEC\xA0\x9C\xEC\x99\xB8) \xEC\x8A\xA4\xED\x83\x9D\xEC\x9D\xB4 \xEC\x82\xAC\xEB\x9D\xBC\xEC\xA7\x91\xEB\x8B\x88\xEB\x8B\xA4.",
+                                d.clearMaps)
+                          : fmt::format(
+                                "\xEC\x8B\x9C\xEC\xA6\x8C 2 \xEB\xA7\xB5\xEC\x9D\x84 {}\xED\x8C\x90 \xEC\xA0\x95\xEC\x83\x81\xEC\xA0\x81\xEC\x9C\xBC\xEB\xA1\x9C \xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xED\x95\x98\xEB\xA9\xB4(\xEC\x8A\xB9\xC2\xB7\xED\x8C\xA8\xC2\xB7\xEB\xAC\xB4 \xEB\xAA\xA8\xEB\x91\x90, \xEB\x93\x80\xEC\x96\xBC \xEC\xA0\x9C\xEC\x99\xB8) \xEC\x8A\xA4\xED\x83\x9D\xEC\x9D\xB4 \xEC\x82\xAC\xEB\x9D\xBC\xEC\xA7\x91\xEB\x8B\x88\xEB\x8B\xA4.",
+                                d.clearMaps),
+                    draws ? "\xEC\x8B\x9C\xEC\xA6\x8C 2\xEC\x9D\x98 \xEB\x8B\xB7\xEC\xA7\x80 \xEC\x8A\xA4\xED\x83\x9D\xEC\x9D\xB4 \xEA\xB7\xB8\xEB\x8C\x80\xEB\xA1\x9C \xEC\x9D\xB4\xEC\x96\xB4\xEC\xA7\x91\xEB\x8B\x88\xEB\x8B\xA4."
+                          : "\xEC\x8B\x9C\xEC\xA6\x8C 2\xEC\x9D\x98 \xEB\x8B\xB7\xEC\xA7\x80 \xEC\x8A\xA4\xED\x83\x9D\xEC\x9D\x80 \xEC\x8B\x9C\xEC\xA6\x8C 1\xEA\xB3\xBC \xEB\x94\xB0\xEB\xA1\x9C\xEC\x9E\x85\xEB\x8B\x88\xEB\x8B\xA4.",
                 };
             return {
-                "Leaving a found Season 2 match before its battle starts (or disconnecting then) = 1 dodge. Duels count too.",
-                fmt::format("Leaving after the map bans have chosen the map = {} dodges.", d.afterMap),
+                "Leaving a found Ranked match before its battle starts (or disconnecting then) = 1 dodge. Duels count too.",
+                draws ? fmt::format("Leaving after the map has been drawn = {} dodges.", d.afterMap)
+                      : fmt::format("Leaving after the map bans have chosen the map = {} dodges.", d.afterMap),
                 fmt::format(
                     "{} dodges: your rating in that match's cup drops as if you lost {} games to a player of your "
                     "rating, and matchmaking in both cups is closed for {} minutes. The stack then stays at {}.",
                     d.limit, d.penaltyLosses, d.blockMinutes, std::max(0, d.limit - 1)),
-                fmt::format("{} Season 2 maps played normally clear the stack (wins, losses and draws; not duels).",
+                fmt::format("{} Ranked maps played normally clear the stack (wins, losses and draws; not duels).",
                             d.clearMaps),
-                "Season 2 has its own dodge stack: Season 1's is separate.",
+                draws ? "Your Season 2 dodge stack carries over."
+                      : "Season 2 has its own dodge stack: Season 1's is separate.",
             };
         }
         if (m_isKorean)
@@ -6388,7 +6407,7 @@ class DodgeInfoPopup final : public ::versus::DeferredPopup {
                {190.f, 238.f}, 15.f, dodgeColor(d.stack, d.limit), TextWeight::Bold);
         single(
             d.stack > 0
-                ? (ko ? (d.season2
+                ? (ko ? (d.season == 2
                              ? fmt::format(
                                    "\xEC\x8B\x9C\xEC\xA6\x8C 2 \xEB\xA7\xB5\xEC\x9D\x84 {}\xED\x8C\x90 \xEB\x8D\x94 \xEC\xA0\x95\xEC\x83\x81\xEC\xA0\x81\xEC\x9C\xBC\xEB\xA1\x9C \xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xED\x95\x98\xEB\xA9\xB4 \xEC\x8A\xA4\xED\x83\x9D\xEC\x9D\xB4 \xEC\x82\xAC\xEB\x9D\xBC\xEC\xA7\x91\xEB\x8B\x88\xEB\x8B\xA4.",
                                    left)
@@ -6396,7 +6415,7 @@ class DodgeInfoPopup final : public ::versus::DeferredPopup {
                                    "\xEB\x9E\xAD\xED\x81\xAC \xEB\xA7\xB5\xEC\x9D\x84 {}\xED\x8C\x90 \xEB\x8D\x94 \xEC\xA0\x95\xEC\x83\x81\xEC\xA0\x81\xEC\x9C\xBC\xEB\xA1\x9C \xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xED\x95\x98\xEB\xA9\xB4 \xEC\x8A\xA4\xED\x83\x9D\xEC\x9D\xB4 \xEC\x82\xAC\xEB\x9D\xBC\xEC\xA7\x91\xEB\x8B\x88\xEB\x8B\xA4.",
                                    left))
                       : fmt::format("Play {} more {} map{} normally to clear it.", left,
-                                    d.season2 ? "Season 2" : "Ranked", left == 1 ? "" : "s"))
+                                    d.season == 2 ? "Season 2" : "Ranked", left == 1 ? "" : "s"))
                 : std::string(
                       ko ? "\xEB\x8B\xB7\xEC\xA7\x80 \xEC\x97\x86\xEC\x9D\x8C. \xEC\xB0\xBE\xEC\x9D\x80 \xEB\xA7\xA4\xEC\xB9\x98\xEB\xA5\xBC \xEB\x81\x9D\xEA\xB9\x8C\xEC\xA7\x80 \xED\x94\x8C\xEB\xA0\x88\xEC\x9D\xB4\xED\x95\x98\xEB\xA9\xB4 \xEC\x9C\xA0\xEC\xA7\x80\xEB\x90\xA9\xEB\x8B\x88\xEB\x8B\xA4."
                          : "No dodges. Play your found matches to keep it that way."),
@@ -6680,6 +6699,7 @@ public:
 
 // Ranked 메인 화면 레이어. 매치 탐색/대전 준비/결과/듀얼 요청 등 RankedState를 받아
 // 화면을 갱신하는 SceneLayer로, Season 1과 Season 2 화면을 모두 담당한다.
+// (Season 3은 Season 2 화면(m_season2)을 쓰되, 맵 밴 대신 뽑기와 REROLL이다: rerolls())
 // 티어(band) 테마 배경, 내 카드, 리더보드, 신호(signal), 다운로드 진행 표시 등을
 // 가진다.
 class RankedLayer final : public SceneLayer {
@@ -6706,17 +6726,15 @@ class RankedLayer final : public SceneLayer {
     bool m_keepMusic = false;
     std::string m_seasonShown;
     float m_seasonTimer = 0.f, m_seasonWidth = 200.f;
-    // 시즌 남은 시간 라벨 갱신. Season 1/2 화면에 따라 종료 안내 또는 남은 시간을
+    // 시즌 남은 시간 라벨 갱신. 이 화면의 시즌이 끝났으면 종료 안내, 아니면 남은 시간을
     // 표시한다.
     void refreshSeason() {
         if (!m_seasonLeft) return;
         auto const& service = Service::get();
-        auto text =
-            m_season2
-                ? (service.season() >= 2 ? seasonTimeLeft(service.season(), service.seasonEndsAt(), service.serverNow())
-                                         : std::string("SEASON 2"))
-            : service.season() >= 2 ? std::string("SEASON 1 HAS ENDED")
-                                    : seasonTimeLeft(service.season(), service.seasonEndsAt(), service.serverNow());
+        int const shown = service.rankedSeason();
+        auto text = service.season() > shown
+                        ? fmt::format("SEASON {} HAS ENDED", shown)
+                        : seasonTimeLeft(service.season(), service.seasonEndsAt(), service.serverNow());
         if (text == m_seasonShown) return;
         m_seasonShown = text;
         m_seasonLeft->setString(text.c_str());
@@ -6857,7 +6875,9 @@ class RankedLayer final : public SceneLayer {
     bool m_tierAnimated = false;
     // Season 2 맵 추첨 연출: kS2DrawHold 초 동안 상태를 붙잡아 두고, kS2DrawGiveUp 초가
     // 지나면 포기한다.
-    static constexpr float kS2DrawHold = 3.f, kS2DrawGiveUp = 20.f;
+    // (대결 중 둘 다 REROLL해서 끝난 판은 카드를 짧게만 보여 주고 다음 맵으로 간다: kS3RerollHold)
+    static constexpr float kS2DrawHold = 3.f, kS2DrawGiveUp = 20.f, kS3RerollHold = 1.6f;
+    float drawHold() const { return m_lastResult && m_lastResult->rerolled ? kS3RerollHold : kS2DrawHold; }
     float m_s2DrawShown = -1.f;
     std::optional<RankedState> m_s2HeldState;
     // Season 2 결과 화면에서 추첨 연출이 끝나기를 기다리는 중인지.
@@ -6993,7 +7013,7 @@ class RankedLayer final : public SceneLayer {
             [self = Weak<RankedLayer>(this)](bool) {
                 if (auto owner = self.lock()) owner->m_s2Intro = nullptr;
             },
-            match.duel ? "DUEL!" : "MATCH FOUND!");
+            match.duel ? "DUEL!" : "MATCH FOUND!", cupSeason(cup) >= 3);
         if (!m_s2Intro) {
             season2GoCup(cup, {});
             return;
@@ -8143,12 +8163,15 @@ class RankedLayer final : public SceneLayer {
         }
         enabled(m_voteButton, active);
     }
-    // REROLL 투표 버튼 표시/활성 갱신. Season 1의 맵 탐색/준비 단계에서만 보이고,
+    // 두 사람이 REROLL로 맵을 다시 뽑는 컵 화면인지 (Season 3부터. Season 2는 맵 밴).
+    bool rerolls() const { return m_season2 && Service::get().rankedRerolls(); }
+    // REROLL 투표 버튼 표시/활성 갱신. Season 1과 3의 맵 탐색/준비 단계에서만 보이고(맵을 뽑는 동안은 숨김),
     // 맵이 정해졌고 아직 시작 전이며 내가 투표하지 않았을 때만 누를 수 있다.
     void updateVoteButton() {
         if (!m_voteButton) return;
         auto const* match = m_state && m_state->match && !m_lastResult ? &*m_state->match : nullptr;
-        bool const show = match && (match->state == "map_search" || match->state == "preparing") && !m_season2;
+        bool const show = match && (match->state == "map_search" || match->state == "preparing") &&
+                          (!m_season2 || (rerolls() && !m_s3Draw));
         m_voteButton->setVisible(show);
         if (!show) return;
         auto const& room = Service::get().room();
@@ -8156,11 +8179,29 @@ class RankedLayer final : public SceneLayer {
         bool const canVote = match->state == "preparing" && match->selectedMap && !match->ownReroll && !m_voteSending &&
                              !started && (match->startAt <= 0 || countdownLeft(*match) > 0);
         setVote(match->ownReroll || match->opponentReroll ? "REROLL 1/2" : "REROLL", canVote);
+        // Season 3: 상대가 새 맵을 원하면 내 버튼이 커졌다 작아졌다 하며 눈에 띄게 한다.
+        auto* image = m_voteButton->getNormalImage();
+        if (!image) return;
+        constexpr int kPulse = 0x5633;
+        bool const asked = rerolls() && match->opponentReroll && canVote;
+        if (asked && !image->getActionByTag(kPulse)) {
+            auto* pulse = CCRepeatForever::create(
+                CCSequence::create(CCEaseSineInOut::create(CCScaleTo::create(.32f, .62f)),
+                                   CCEaseSineInOut::create(CCScaleTo::create(.32f, .55f)), nullptr));
+            pulse->setTag(kPulse);
+            image->runAction(pulse);
+        } else if (!asked && image->getActionByTag(kPulse)) {
+            image->stopActionByTag(kPulse);
+            image->setScale(.55f);
+        }
     }
     // 리롤 투표를 서버로 보낸다. 봇 대전에서는 리롤이 없다.
     void onVoteReroll(CCObject*) {
         if (m_botActive) {
-            Notification::create("No reroll in a bot battle.", NotificationIcon::Info, 2.f)->show();
+            if (rerolls())
+                botReroll();
+            else
+                Notification::create("No reroll in a bot battle.", NotificationIcon::Info, 2.f)->show();
             return;
         }
         if (!m_state || !m_state->match || m_voteSending || m_transitioning) return;
@@ -8484,9 +8525,9 @@ class RankedLayer final : public SceneLayer {
                                              : "";
                 if (left > 0) {
                     m_status->setString(fmt::format("BATTLE STARTS IN {}", left).c_str());
-                    m_detail->setString(!vote.empty() ? vote.c_str()
-                                        : m_season2   ? "Both maps ready."
-                                                      : "Both maps ready. Both players can REROLL for a new map.");
+                    m_detail->setString(!vote.empty()              ? vote.c_str()
+                                        : m_season2 && !rerolls() ? "Both maps ready."
+                                                                  : "Both maps ready. Both players can REROLL for a new map.");
                     setAction(fmt::format("START IN {}", left), false);
                 } else if (match.startAt > 0) {
                     m_status->setString("BATTLE STARTING");
@@ -8564,11 +8605,11 @@ class RankedLayer final : public SceneLayer {
         layoutActionRow();
         // Season 2는 현재 단계(연출/결과/밴/매치/보드)에 맞춰 레이아웃을 다시 잡는다.
         if (m_season2) {
-            int const mode = m_s2Intro                 ? kS2Intro
-                             : m_lastResult            ? kS2Result
-                             : matchPreview && m_s2Ban ? kS2Ban
-                             : matchPreview            ? kS2Match
-                                                       : kS2Board;
+            int const mode = m_s2Intro                               ? kS2Intro
+                             : m_lastResult                          ? kS2Result
+                             : matchPreview && (m_s2Ban || m_s3Draw) ? kS2Ban
+                             : matchPreview                          ? kS2Match
+                                                                     : kS2Board;
             season2Layout(mode);
             season2Arrange(mode);
         }
@@ -8859,13 +8900,15 @@ class RankedLayer final : public SceneLayer {
         MapSelection filter{true, match.mapMask, false};
         auto excluded = match.failedMaps;
         excluded.insert(excluded.end(), match.playedMaps.begin(), match.playedMaps.end());
-        size_t const needed = m_season2 ? 1 : MIN_RANDOM_CANDIDATES;
+        // (Season 3은 뽑기라 적어도 두 장이 필요하다)
+        size_t const needed = !m_season2 ? MIN_RANDOM_CANDIDATES : rerolls() ? 2 : 1;
         if (match.gddlLow >= 0 && match.gddlPool.empty()) {
             m_status->setString("MAP SEARCH RETRYING...");
             m_detail->setString("No demon of this tier's GDDL range is available.");
             return;
         }
-        RandomMapExtras extras{match.mapLengths, match.mapFeatures, match.gddlPool, m_season2 ? 1 : 0};
+        RandomMapExtras extras{match.mapLengths, match.mapFeatures, match.gddlPool,
+                               m_season2 ? static_cast<int>(needed) : 0};
         extras.minLikes = match.minLikes;
         extras.maxSeconds = match.maxSeconds;
         extras.noTwoPlayer = match.noTwoPlayer;
@@ -8959,7 +9002,8 @@ class RankedLayer final : public SceneLayer {
         refreshSkipMusic();
         render();
     }
-    // 선택된 맵(과 음악)을 로컬에 받아 둔다. 룰렛 연출이 끝나기 전에는 시작하지 않는다.
+    // 선택된 맵(과 음악)을 로컬에 받아 둔다. Season 1은 룰렛 연출이 끝나기 전에는 시작하지 않는다
+    // (Season 3은 뽑기 판이 도는 동안 뒤에서 받기 시작하고, 준비 완료만 연출 뒤에 알린다: season3Rolling).
     // 실패 시 맵 문제가 아니고 횟수/시간이 남았으면 2초 뒤 재시도하고,
     // 그렇지 않으면 실패로 기록한 뒤 서버에 맵 리롤을 요청한다.
     void prepareAssets(RankedMatch const& match) {
@@ -9045,7 +9089,7 @@ class RankedLayer final : public SceneLayer {
     // 초기화한다.
     void receive(RankedState next) {
         if (m_botActive) return;
-        if (m_season2 && m_lastResult && m_s2DrawShown >= 0.f && m_s2DrawShown < kS2DrawHold && next.match &&
+        if (m_season2 && m_lastResult && m_s2DrawShown >= 0.f && m_s2DrawShown < drawHold() && next.match &&
             next.match->id != m_observedMatch && next.match->rematchRound > 0 && !next.match->result &&
             next.match->state != "canceled") {
             season2Played(*next.match);
@@ -9061,8 +9105,9 @@ class RankedLayer final : public SceneLayer {
                                    next.match->result->rematchDeclined != Service::get().profile().uid);
             if (declined) {
                 m_s2DrawShown = kS2DrawGiveUp;
-                m_notice = next.rematchGoneText.empty() ? "Your opponent left after the draw, so there is no rematch."
-                                                        : next.rematchGoneText;
+                m_notice = m_lastResult->rerolled ? "Your opponent left after the Reroll, so there is no new map."
+                           : next.rematchGoneText.empty() ? "Your opponent left after the draw, so there is no rematch."
+                                                          : next.rematchGoneText;
             }
         }
         handleDuels(next);
@@ -9151,7 +9196,7 @@ class RankedLayer final : public SceneLayer {
             m_tierAnimated = false;
             m_s2DrawShown =
                 m_season2 && m_lastResult->result == "draw" && m_lastResult->disqualifiedUid.empty() ? 0.f : -1.f;
-            audio::play(audio::Cue::Rating);
+            if (!m_lastResult->rerolled) audio::play(audio::Cue::Rating);
             // 매치 미리보기를 비우고 결과 표시용으로 다시 채운다. 다운로드 위젯 참조도 함께
             // 끊는다.
             m_preview->removeAllChildren();
@@ -9323,9 +9368,10 @@ class RankedLayer final : public SceneLayer {
                     ->show();
             }
         }
-        // 매치가 없어졌거나 끝났으면 Season 2 밴 화면과 프리페치를 정리한다.
+        // 매치가 없어졌거나 끝났으면 Season 2 밴 화면, Season 3 뽑기 판과 프리페치를 정리한다.
         if (!next.match || next.match->state == "canceled" || next.match->result) {
             season2EndBans();
+            season3EndDraw();
             season2DropPrefetch(next.match && next.match->selectedMap ? next.match->selectedMap->id : 0);
         }
         // 취소/없음: 소개 연출을 중단하고 후보 탐색과 에셋 준비 상태를 초기화한다.
@@ -9357,6 +9403,7 @@ class RankedLayer final : public SceneLayer {
             }
             beginCandidates(match);
             if (m_season2) season2Bans(match);
+            season3Draw(match);
             auto const& room = Service::get().room();
             if (!m_season2 && m_introTime <= 0.f && room && room->id == match.roomId && room->mapDraw &&
                 room->mapDraw->id != m_shownDraw && !match.quickReroll &&
@@ -9380,7 +9427,25 @@ class RankedLayer final : public SceneLayer {
                 }
             }
         }
+        if (season2Closed()) return;
         render();
+    }
+    // 1.3.0: 이 컵의 시즌이 끝났다(서버가 closed로 알려 준다). 남은 매치, 결과, 탐색이 없으면 새 시즌의 컵을 고르는
+    // 화면으로 보낸다. 끝나기 전에 잡힌 매치와 그 결과는 이 화면에서 끝까지 본다.
+    bool season2Closed() {
+        if (!m_season2 || !m_state || m_state->closed.empty() || m_state->match || m_state->queuedAt > 0 ||
+            m_lastResult || m_s2HeldState || m_s2Intro || !m_s2CupSwitch.empty() || m_transitioning || m_botActive)
+            return false;
+        CCNode* scene = this;
+        while (scene->getParent()) scene = scene->getParent();
+        if (!isRunning() || scene != CCDirector::sharedDirector()->getRunningScene()) return false;
+        int const own = Service::get().rankedSeason(), now = Service::get().season();
+        Notification::create(now > own ? fmt::format("Season {} has ended. Season {} is open!", own, now)
+                                       : m_state->closed,
+                             NotificationIcon::Info, 4.f)
+            ->show();
+        transitionHome();
+        return true;
     }
     // 서버에서 Ranked 상태를 조회한다. 다른 요청이 진행 중이거나 전환 중, 봇 대전 중이면
     // 건너뛴다.
@@ -9474,7 +9539,8 @@ class RankedLayer final : public SceneLayer {
     }
     // 무승부 카드에서 나갈 때의 경고: 재대결 사양 = 닷지 1개(서버 _s2_decline_rematch).
     std::string drawLeaveWarning() const {
-        std::string text = "Leaving now <cy>declines the rematch</c>";
+        std::string text = m_lastResult && m_lastResult->rerolled ? "Leaving now <cy>gives up the new map</c>"
+                                                                  : "Leaving now <cy>declines the rematch</c>";
         if (!m_state || !m_state->dodge.known) return text + " and counts as a <cr>dodge</c>.";
         auto const& dodge = m_state->dodge;
         int const after = dodge.stack + 1;
@@ -9564,7 +9630,8 @@ class RankedLayer final : public SceneLayer {
     // 흉내 낸다.
     bool m_botActive = false, m_botLaunching = false;
     float m_botBanIn = -1.f;
-    static inline int s_botMatches = 0;
+    float m_botAgreeIn = -1.f;  // Season 3: 봇이 내 REROLL에 따라 누르기까지 남은 초
+    static inline int s_botMatches = 0, s_botDraws = 0;
     bool m_botBoardAsked = false;
     PlayerProfile m_botProfile;
     CCMenuItemSpriteExtra* m_botButton = nullptr;
@@ -9653,8 +9720,13 @@ class RankedLayer final : public SceneLayer {
         m_phase = phaseFor(*m_state);
         beginIntro(match);
         render();
+        botSearch();
+    }
+    // 봇 매치의 맵을 방 없이 찾는다 (Season 2는 밴, Season 3은 뽑기, Season 1은 바로 하나).
+    void botSearch() {
+        if (!m_state || !m_state->match) return;
         findRandomMapsWithoutRoom(
-            MapSelection{true, match.mapMask, false},
+            MapSelection{true, m_state->match->mapMask, false},
             [self = Weak<RankedLayer>(this)] {
                 auto owner = self.lock();
                 return owner && owner->m_botActive && !owner->m_transitioning;
@@ -9669,6 +9741,10 @@ class RankedLayer final : public SceneLayer {
                     return;
                 }
                 static std::mt19937 rng{std::random_device{}()};
+                if (owner->rerolls()) {
+                    owner->botDraw(std::move(levels));
+                    return;
+                }
                 if (owner->m_season2) {
                     owner->botBans(std::move(levels));
                     return;
@@ -9705,6 +9781,55 @@ class RankedLayer final : public SceneLayer {
         m_botBoardAsked = false;
         ++m_stateRevision;
         render();
+    }
+    // 디버그 봇 대전(Season 3): 찾은 맵에서 최대 8장을 추려 그중 하나를 뽑는다. 화면은 뽑기 판으로 보여 준다.
+    void botDraw(std::vector<LevelInfo> levels) {
+        if (!m_state || !m_state->match) return;
+        static std::mt19937 rng{std::random_device{}()};
+        std::shuffle(levels.begin(), levels.end(), rng);
+        std::vector<LevelInfo> maps;
+        for (auto& level : levels)
+            if (maps.size() < 8 &&
+                std::none_of(maps.begin(), maps.end(), [&](LevelInfo const& kept) { return kept.id == level.id; }))
+                maps.push_back(std::move(level));
+        if (maps.size() < 2) {
+            endBotIntro("Bot battle: fewer than two maps found. Try again.");
+            return;
+        }
+        auto& match = *m_state->match;
+        match.candidates = maps;
+        match.drawId = fmt::format("debug-bot-draw-{}", ++s_botDraws);
+        botMapFound(maps[std::uniform_int_distribution<size_t>(0, maps.size() - 1)(rng)]);
+    }
+    // 디버그 봇 대전(Season 3): 내가 REROLL을 누르면 봇도 잠시 뒤 눌러 준다.
+    void botReroll() {
+        if (!m_state || !m_state->match || m_botAgreeIn >= 0.f) return;
+        auto& match = *m_state->match;
+        if (match.state != "preparing" || !match.selectedMap || match.ownReroll) return;
+        match.ownReroll = true;
+        m_botAgreeIn = 1.2f;
+        audio::play(audio::Cue::Reroll);
+        ++m_stateRevision;
+        render();
+    }
+    // 봇이 REROLL에 따라 눌렀다: 새 맵을 찾는다.
+    void botAgree() {
+        m_botAgreeIn = -1.f;
+        auto& match = *m_state->match;
+        int64_t const old = match.selectedMap ? match.selectedMap->id : 0;
+        match.state = "map_search";
+        match.drawId.clear();
+        match.selectedMap.reset();
+        match.candidates.clear();
+        match.ownReroll = match.ownReady = false;
+        match.startAt = 0;
+        ++m_stateRevision;
+        if (old) cancelMapPreparation(old);  // (고른 맵을 먼저 비워야 이 취소가 다운로드 실패로 처리되지 않는다)
+        audio::play(audio::Cue::Reroll);
+        Notification::create("Both players chose Reroll: picking a new map.", NotificationIcon::Success, 2.5f)->show();
+        rebuildPreview(match);
+        render();
+        botSearch();
     }
     // 봇 밴 보조 함수: 아직 밴되지 않은 후보 맵인지 검사하고, 그중 무작위로 하나를 고른다.
     static bool botBannable(RankedMatch const& match, int64_t level) {
@@ -9781,7 +9906,10 @@ class RankedLayer final : public SceneLayer {
         match.maxAttempts = autoRoomLives(level);
         match.selectedMap = level;
         match.selectedAt = Service::get().serverNow();
+        // (Season 3: 인트로 중에 찾았으면 뽑기 판이 처음부터 돌게 인트로가 끝나는 시각으로 둔다)
+        if (rerolls()) match.selectedAt += static_cast<int64_t>(m_introTime * 1000.f);
         ++m_stateRevision;
+        if (rerolls()) rebuildPreview(match);
         render();
         ensureMapCached(level.id, [self = Weak<RankedLayer>(this), id = level.id](bool ok, std::string detail) {
             auto owner = self.lock();
@@ -9794,7 +9922,9 @@ class RankedLayer final : public SceneLayer {
             }
             auto& match = *owner->m_state->match;
             match.ownReady = true;
-            match.startAt = Service::get().serverNow() + 5000 + static_cast<int64_t>(owner->m_introTime * 1000.f);
+            // (Season 3은 뽑기 판이 끝난 뒤에 updateBot이 시작 시각을 정한다)
+            if (!owner->rerolls())
+                match.startAt = Service::get().serverNow() + 5000 + static_cast<int64_t>(owner->m_introTime * 1000.f);
             owner->render();
         });
     }
@@ -9805,6 +9935,7 @@ class RankedLayer final : public SceneLayer {
         m_botActive = false;
         m_botLaunching = false;
         m_botBanIn = -1.f;
+        m_botAgreeIn = -1.f;
         if (m_season2) {
             if (m_s2Intro) {
                 if (m_s2Intro->placed()) m_s2Room = m_introMatch;
@@ -9812,6 +9943,7 @@ class RankedLayer final : public SceneLayer {
                 m_s2Intro = nullptr;
             }
             season2EndBans();
+            season3EndDraw();
             season2DropPrefetch();
         }
         if (m_state) m_state->match.reset();
@@ -9844,6 +9976,15 @@ class RankedLayer final : public SceneLayer {
         if (match.state == "banning" && match.bans) {
             botBanStage(dt);
             return;
+        }
+        if (m_botAgreeIn >= 0.f && (m_botAgreeIn -= dt) <= 0.f) {
+            botAgree();
+            return;
+        }
+        if (rerolls() && match.state == "preparing" && match.ownReady && match.startAt <= 0 && !match.ownReroll &&
+            !m_s2Intro && !season3Rolling(match)) {
+            match.startAt = Service::get().serverNow() + 5000;
+            render();
         }
         match.ownLdm = Mod::get()->getSavedValue<bool>("ranked-ldm", false);
         if (match.state != "preparing" || match.startAt <= 0 || !match.selectedMap ||
@@ -9881,7 +10022,8 @@ class RankedLayer final : public SceneLayer {
         if (m_season2 && m_lastResult && m_lastResult->result == "draw" && (m_s2HeldState || season2DrawWaiting())) {
             if (m_cancelDialog) return;
             m_cancelDialog = true;
-            createQuickPopup("Leave the Rematch?", drawLeaveWarning(), "Stay", "Leave", 380.f,
+            createQuickPopup(m_lastResult->rerolled ? "Leave the Match?" : "Leave the Rematch?", drawLeaveWarning(),
+                             "Stay", "Leave", 380.f,
                              [self = Weak<RankedLayer>(this)](auto*, bool yes) {
                                  auto owner = self.lock();
                                  if (!owner) return;
@@ -10075,6 +10217,10 @@ class RankedLayer final : public SceneLayer {
     static constexpr GLubyte kS2FocusNear = 70, kS2FocusFar = 235;
     static constexpr float kS2FocusSoft = 14.f;
     Season2BanBoard* m_s2Ban = nullptr;
+    // 1.3.0 Season 3: 맵 뽑기 판(밴 판의 자리와 모드를 같이 쓴다), 판을 보여 줬거나 지나간 추첨, 판이 필요한 패널 높이.
+    Season3DrawBoard* m_s3Draw = nullptr;
+    std::string m_s3DrawSeen;
+    float m_s2BoardTall = 0.f;
     float m_s2BanGrow = 0.f;
     float m_s2FocusAmount = 0.f;
     bool m_s2BanSending = false;
@@ -10478,9 +10624,7 @@ class RankedLayer final : public SceneLayer {
         m_s2BanGrow =
             banWant > m_s2BanGrow ? std::min(banWant, m_s2BanGrow + banStep) : std::max(banWant, m_s2BanGrow - banStep);
         float const banE = m_s2BanGrow * m_s2BanGrow * (3.f - 2.f * m_s2BanGrow);
-        float const banBody =
-            std::max(kS2CrownMargin + 4.f + s2ban::kBoardH + kS2RowH, m_window.height * kS2BanShare - kS2CaptionPad);
-        float const banExtra = std::max(0.f, banBody - (kS2PanelH + kS2CrownMargin)) * banE;
+        float const banExtra = std::max(0.f, m_s2BoardTall - (kS2PanelH + kS2CrownMargin)) * banE;
         float const body = kS2RowH + kS2Gap + (kS2PanelH + kS2CrownMargin - kS2RowH - kS2Gap) * e + banExtra;
         float const rows = top - body + m_s2Lift;
         float const floor = rows - m_s2Pad + std::min(m_s2Trim, std::max(0.f, body - m_s2Lift - kS2RowH));
@@ -10706,6 +10850,7 @@ class RankedLayer final : public SceneLayer {
         season2FitAction(mode == kS2Board);
         m_action->setPositionY(mode == kS2Board ? kS2ActionY : kS2RowY);
         if (m_runnerButton) m_runnerButton->setPositionY(mode == kS2Board ? kS2ActionY : kS2RowY);
+        season3FitButtons(mode == kS2Match);
         m_preview->setVisible(mode == kS2Match || mode == kS2Result);
         if (mode == kS2Intro) return;
         if (mode == kS2Ban) {
@@ -10720,7 +10865,10 @@ class RankedLayer final : public SceneLayer {
             bool const rematch = season2DrawWaiting();
             m_status->setVisible(rematch);
             if (rematch) {
-                m_status->setString(m_s2DrawShown < kS2DrawHold ? "DRAW - REMATCH" : "WAITING FOR THE REMATCH...");
+                bool const held = m_s2DrawShown < drawHold();
+                m_status->setString(m_lastResult->rerolled ? (held ? "REROLL - NEW MAP" : "WAITING FOR THE NEW MAP...")
+                                    : held                 ? "DRAW - REMATCH"
+                                                           : "WAITING FOR THE REMATCH...");
                 m_status->setPosition({center, kS2RowY});
                 m_status->limitLabelWidth(width * .5f, .4f, .2f);
             }
@@ -10759,6 +10907,31 @@ class RankedLayer final : public SceneLayer {
         m_status->limitLabelWidth(width * .38f, .36f, .16f);
         m_detail->setVisible(false);
     }
+    // 매치 화면에 메인 버튼과 REROLL이 같이 보일 때, 좁은 화면에서 양옆의 다운로드 판에 닿지 않게 둘을 함께 줄인다.
+    void season3FitButtons(bool match) {
+        if (!m_action || !m_voteButton) return;
+        float fit = 1.f;
+        if (match && m_voteButton->isVisible()) {
+            // (두 버튼의 그림은 이 화면에서 늘 .55배다. REROLL은 커졌다 작아지는 중일 수 있어 지금 배율은 쓰지 않는다)
+            auto wide = [](CCMenuItemSpriteExtra* item) {
+                auto* image = item->getNormalImage();
+                return image ? image->getContentSize().width * .55f : 80.f;
+            };
+            constexpr float kGap = 8.f;
+            float const action = wide(m_action), vote = wide(m_voteButton);
+            float const room = m_preview->getContentSize().width - 2.f * (m_downloadWidth + 12.f) - 10.f;
+            fit = std::clamp(room / (action + kGap + vote), .55f, 1.f);
+            float const total = (action + kGap + vote) * fit;
+            m_action->setPositionX(m_actionCenter - total / 2.f + action * fit / 2.f);
+            m_voteButton->setPositionX(m_actionCenter + total / 2.f - vote * fit / 2.f);
+        }
+        for (auto* item : {m_action, m_voteButton})
+            if (item->m_baseScale != fit) {
+                item->stopAllActions();
+                item->setScale(fit);
+                item->m_baseScale = fit;
+            }
+    }
     // 화면 모드(보드/매치/결과/연출/밴)가 바뀔 때 패널과 메뉴의 표시 여부를 한 번
     // 정리한다.
     void season2Layout(int mode) {
@@ -10767,6 +10940,7 @@ class RankedLayer final : public SceneLayer {
         m_s2Expanded = mode;
         bool const board = mode == kS2Board, shown = mode != kS2Intro;
         if (m_s2Ban) m_s2Ban->setVisible(mode == kS2Ban);
+        if (m_s3Draw) m_s3Draw->setVisible(mode == kS2Ban);
         m_s2Full->setVisible(false);
         m_s2Compact->setVisible(shown);
         m_s2Rows->setVisible(shown);
@@ -10808,6 +10982,8 @@ class RankedLayer final : public SceneLayer {
                                                   if (auto owner = self.lock()) owner->season2Ban(level);
                                               });
             if (m_s2Ban) {
+                m_s2BoardTall = std::max(kS2CrownMargin + 4.f + s2ban::kBoardH + kS2RowH,
+                                         m_window.height * kS2BanShare - kS2CaptionPad);
                 m_s2Ban->setPosition({11.f, m_s2Top - kS2CrownMargin - 2.f - s2ban::kBoardH});
                 m_root->addChild(m_s2Ban, 7);
                 audio::fx("fx_draw", "playSound_01.ogg");
@@ -10855,6 +11031,39 @@ class RankedLayer final : public SceneLayer {
             Loader::get()->queueInMainThread([board = Ref<CCNode>(board)] { board->removeFromParent(); });
         }
         m_s2BanSending = false;
+    }
+    // Season 3의 맵 뽑기: 뽑힌 맵이 오고 인트로가 끝났으면 뽑기 판을 띄우고, 다 돌았거나 그 추첨이 없어졌으면 치운다.
+    // 이미 끝났을 시각의 추첨(나갔다 돌아옴)과 대결 중 REROLL의 다음 맵은 판 없이 지나간다. 판이 바뀌었으면 true.
+    bool season3Draw(RankedMatch const& match) {
+        if (!rerolls()) return false;
+        bool const drawn = match.state == "preparing" && match.selectedMap && !match.drawId.empty() && !match.result;
+        if (m_s3Draw && (!drawn || !m_s3Draw->same(match) || m_s3Draw->done())) {
+            season3EndDraw();
+            return true;
+        }
+        if (!drawn || m_s3Draw || m_s2Intro || m_introTime > 0.f || m_s3DrawSeen == match.drawId) return false;
+        m_s3DrawSeen = match.drawId;
+        if (match.quickReroll || Service::get().serverNow() >= match.selectedAt + DRAW_END_MS) return true;
+        m_s3Draw = Season3DrawBoard::create(match, {m_root->getContentSize().width - 22.f, s3draw::kBoardH},
+                                            season2Plate(.62f));
+        if (!m_s3Draw) return true;
+        m_s2BoardTall = kS2CrownMargin + 4.f + s3draw::kBoardH + kS2RowH;
+        m_s3Draw->setPosition({11.f, m_s2Top - kS2CrownMargin - 2.f - s3draw::kBoardH});
+        m_root->addChild(m_s3Draw, 7);
+        audio::fx("fx_draw", "playSound_01.ogg");
+        return true;
+    }
+    // 아직 뽑기 판을 보여 주지 않았거나 도는 중인지: 그동안은 준비 완료를 알리지 않는다(맵과 REROLL을 볼 틈이 있게).
+    bool season3Rolling(RankedMatch const& match) const {
+        return rerolls() && (m_s3Draw || m_s3DrawSeen != match.drawId);
+    }
+    // 뽑기 판을 치운다 (다음 프레임에 부모에서 떼어 낸다).
+    void season3EndDraw() {
+        if (!m_s3Draw) return;
+        auto* board = std::exchange(m_s3Draw, nullptr);
+        board->unscheduleUpdate();
+        board->setVisible(false);
+        Loader::get()->queueInMainThread([board = Ref<CCNode>(board)] { board->removeFromParent(); });
     }
     // 밴 모드일 때 화면 주변부를 어둡게 하는 포커스 연출. 패널 영역 밖을 그라데이션으로
     // 덮는다.
@@ -10968,9 +11177,11 @@ class RankedLayer final : public SceneLayer {
                 owner->m_s2Intro = nullptr;
                 owner->m_s2Room = placed ? id : std::string();
                 if (owner->m_plaza) owner->m_plaza->nudge();
+                // (인트로 중에 맵이 뽑혔으면 맵 카드가 먼저 보이지 않게 뽑기 판부터 띄운다)
+                if (owner->m_state && owner->m_state->match) owner->season3Draw(*owner->m_state->match);
                 owner->render();
             },
-            match.duel ? "DUEL!" : "MATCH FOUND!");
+            match.duel ? "DUEL!" : "MATCH FOUND!", Service::get().rankedSeason() >= 3);
         if (m_s2Intro)
             addChild(m_s2Intro, 150);
         else
@@ -11422,7 +11633,8 @@ public:
     // Ranked 로비 음악을 시작한다. Season 2 standard 컵은 전용 곡을 쓴다.
     void onEnter() override {
         SceneLayer::onEnter();
-        audio::setCupSong(m_season2 && Service::get().rankedCup() == "standard" ? lounge::kStandardCupSong : 0);
+        audio::setCupSong(m_season2 && cupKind(Service::get().rankedCup()) == "standard" ? lounge::kStandardCupSong
+                                                                                         : 0);
         audio::startRankedMusic();
     }
     // 화면을 떠날 때 미니게임/듀얼 팝업/프리페치를 정리하고, 유지 대상이 아니면 로비
@@ -11472,6 +11684,7 @@ public:
             season2EndBans();
             render();
         }
+        if (m_state && m_state->match && !m_lastResult && season3Draw(*m_state->match)) render();
         updateBot(dt);
         m_integrityTimer += dt;
         if (m_integrityTimer >= .25f) {
@@ -11500,7 +11713,7 @@ public:
             bool const waited = m_s2DrawShown >= kS2DrawGiveUp;
             m_s2DrawShown += std::clamp(dt, 0.f, .25f);
             if (m_s2HeldState && m_transitioning) m_s2HeldState.reset();
-            if (m_s2HeldState && m_s2DrawShown >= kS2DrawHold) {
+            if (m_s2HeldState && m_s2DrawShown >= drawHold()) {
                 auto held = std::move(*m_s2HeldState);
                 m_s2HeldState.reset();
                 receive(std::move(held));
@@ -11595,7 +11808,8 @@ public:
             updateLdmControls();
             prepareAssets(match);
             if (!m_botActive && match.state == "preparing" && m_assetsReady && !match.ownReady && !m_readySending &&
-                !m_ldmSending && match.ownLdm == desiredLdm && m_readyTimer >= ranked::READY_RESEND_SECONDS) {
+                !m_ldmSending && match.ownLdm == desiredLdm && m_readyTimer >= ranked::READY_RESEND_SECONDS &&
+                !season3Rolling(match)) {
                 m_readySending = true;
                 m_readyTimer = 0.f;
                 Service::get().rankedAssetsReady(
@@ -11619,8 +11833,9 @@ public:
             fetch();
         }
     }
-    // 조회 주기: 맵 탐색/밴/준비/로딩 단계에서는 짧게, 그 외(대기)에는 길게.
+    // 조회 주기: 맵 탐색/밴/준비/로딩 단계와 재대결을 기다리는 동안에는 짧게, 그 외(대기)에는 길게.
     float statePollSeconds() const {
+        if (season2DrawWaiting()) return ranked::STATE_POLL_SECONDS;
         if (m_state && m_state->match && !m_lastResult) {
             auto const& state = m_state->match->state;
             if (state == "map_search" || state == "banning" || state == "preparing" || state == "loading")

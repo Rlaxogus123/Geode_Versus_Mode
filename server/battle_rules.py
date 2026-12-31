@@ -56,9 +56,10 @@ EXTERNAL_INTEGRITY_CODES = {"eclipse:enabled", "eclipse:attempt", "qol:enabled",
                             "megahack:enabled", "megahack:attempt", "prism:enabled", "mod:enabled"}
 
 # 켜져 있기만 해도 치트로 보는 Geode 모드("mod:enabled", 값은 모드 ID). Percentage Toggle은 지금 게임이
-# 보내지 않지만(대결 중에는 Versus가 그 모드를 멈춘다) 예전 보고를 위해 남겨 둔다.
+# 보내지 않지만(대결 중에는 Versus가 그 모드를 멈춘다) 예전 보고를 위해 남겨 둔다. preview-mode(Preview Mode)는
+# 게임이 모드 이름으로 찾으므로 모드 ID가 아닌 고정된 이름이다.
 BANNED_MOD_FEATURES = {"mythicalrev.noclip-at", "tobyadd.gdh", "zsa.percentage-toggle", "zilko.xdbot",
-                       "peony.silicate", "decks.echo"}
+                       "peony.silicate", "decks.echo", "preview-mode"}
 
 # 각 핵 메뉴에서 치트로 보는 기능. GD 기본(1초)보다 느린 리스폰 시간도 치트다(Click On Steps는 아님).
 # 지금 게임이 보내지 않는 이름도 예전 보고를 위해 남겨 둔다.

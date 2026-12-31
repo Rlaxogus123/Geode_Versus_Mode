@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.3.0 (2026-12-31)
+
+### Season 3
+- Season 3 opens on January 1, 2027, 00:00 KST. Until then Season 2 goes on as it is: the server's clock decides, so updating early changes nothing, and a game that is open at that moment moves on to Season 3 by itself. A Season 2 match found before that is still played and settled in Season 2. Season 2's ratings stay as they ended and can still be seen with the season arrows on a profile.
+- Both cups start fresh on Season 1's rating scale: everyone starts at 1500, a rating can't go below 0, and the tiers go from 0 to 3500+ (Standard Cup up to Mystic Insane, Demon Cup up to G.O.A.T). As in Season 2, the first 5 matches are placement games, and each tier keeps its maps and lives.
+- No map bans in Season 3: up to 8 maps of the match's tier are drawn, and a roulette rolls through them and stops on the map you play. It runs on the server's clock, so both players see the same roulette, and the map downloads in the background while it rolls.
+- REROLL is back: before the battle starts, both players can press it to draw another map. Maps that were already drawn in the match don't come up again.
+- Reroll in a battle (pause menu): when both players press it within 20 seconds, the battle ends without a result (no rating change) and the next map starts right away with 40% fewer lives. It isn't possible any more once a result is decided.
+- A new match intro: after MATCH FOUND! and drawing the sword, the two players charge straight at each other - you from the right in blue, your opponent from the left in red. The two halves of the screen slam together with Season 1's clash effect, and the two glare at each other over crossed swords until the screen goes dark.
+- When Season 3 ends is not decided yet: the countdown shows END DATE TBD.
+- The dodge stack carries over from Season 2.
+
+### Anti-cheat
+- Preview Mode, a mod with a replay feature, counts as a cheat while it is loaded, like xdBot, Silicate and Echo. Versus finds it by the mod's name, whoever made it.
+
+### Fixes
+- Stars & Orbs: after dying with a new best that gives orbs, the next attempt started only about 4 seconds later. GD leaves that restart to its reward display, which Versus holds back until the battle is over; Versus now starts the next attempt itself, as quickly as after any other death.
+
 ## v1.2.0 (2026-12-19)
 
 ### Ranked

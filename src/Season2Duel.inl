@@ -42,7 +42,10 @@ class Season2DuelTierPopup final : public ::versus::DeferredPopup {
     CCNode* m_grid = nullptr;
     CCLabelBMFont* m_info = nullptr;
     CCMenuItemSpriteExtra* m_send = nullptr;
-    static char const* cupId(int index) { return index == 1 ? "demon" : "standard"; }
+    // 지금 시즌의 두 컵 (0 = Standard, 1 = Demon).
+    static std::string cupId(int index) {
+        return seasonCup(Service::get().rankedSeason(), index == 1 ? "demon" : "standard");
+    }
     // 창, 컵 탭, Send 버튼을 만들고 현재 랭크 컵을 초기 탭으로 한다. 두 컵의 티어 표를 각각 요청한다.
     bool init(std::string target, std::string name, std::function<void(RankedState)> onState,
               std::function<void()> sent) {
@@ -60,7 +63,7 @@ class Season2DuelTierPopup final : public ::versus::DeferredPopup {
                                {W / 2.f + (i ? 72.f : -72.f), H - 68.f});
             m_tabs[i]->setTag(i);
         }
-        m_cup = Service::get().rankedCup() == "demon" ? 1 : 0;
+        m_cup = cupKind(Service::get().rankedCup()) == "demon" ? 1 : 0;
         m_info = label(m_mainLayer, "", {W / 2.f, 56.f}, .5f, W - 30.f, ccWHITE, false, "chatFont.fnt");
         m_send =
             button(m_buttonMenu, this, menu_selector(Season2DuelTierPopup::onSend), "Send Duel", {W / 2.f, 26.f}, .62f);

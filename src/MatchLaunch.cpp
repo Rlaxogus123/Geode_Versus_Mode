@@ -64,6 +64,8 @@ using Clock = std::chrono::steady_clock;
 bool s_readBattleCoins = false;
 // GD의 원래 levelComplete를 실행 중인지.
 bool s_nativeBattleComplete = false;
+// 보류한 New Best 연출이 사망 뒤의 재시작까지 맡고 있었는지 (showNewBest가 켜고 destroyPlayer가 쓴다).
+bool s_retryHeld = false;
 // 한 프레임에 시뮬레이션할 최대 시간(초).
 constexpr float kMaxBattleFrameDelta = .25f;
 // 로딩 단계: 대기 없음, 맵 다운로드, 리소스 준비, PlayLayer 생성, 상대 대기, 플레이 중, 복귀.
@@ -1742,11 +1744,31 @@ class $modify(VersusMatchPlayLayer, PlayLayer) {
             versus::compat::DeathCellScope cells(
                 real && (controller.realPaused || versus::replay::liveWatching(this)) ? this : nullptr);
             versus::compat::AutoRetryScope retry;
+            s_retryHeld = false;
             PlayLayer::destroyPlayer(player, object);
         }
+        if (std::exchange(s_retryHeld, false)) retryHeldDeath();
         if (effective && (effective == m_player1 || (m_gameState.m_isDualMode && effective == m_player2))) {
             if (effective->m_isDead) versus::battle::died(this);
         }
+    }
+    // GD는 오브나 다이아몬드를 준 새 최고 기록이면 재시작을 예약하지 않고, 보상 연출(showNewBest)이 끝날 때 다시 시작한다.
+    // 그 연출을 보류했으니 평소 사망 때 GD가 하는 것처럼 재시작을 예약한다. 태그는 GD의 재시작 예약과 같은 16이라 다음 사망이
+    // 남은 예약을 지운다. 그사이 다른 모드가 이미 다시 시작했으면 아무것도 하지 않는다 (시도가 하나 더 끝나지 않게).
+    void retryHeldDeath() {
+        constexpr int kRetryTag = 16;
+        if (getActionByTag(kRetryTag)) return;
+        float const delay = GameManager::sharedState()->getGameVariable("0052") ? .5f : 1.f;  // (0052: 빠른 재시작)
+        PlayLayer* layer = this;
+        auto* again = CallFuncExt::create([layer] {
+            auto const dead = [](PlayerObject* player) { return player && player->m_isDead; };
+            if (layer->m_hasCompletedLevel || !versus::battle::activeFor(layer)) return;
+            if (dead(layer->m_player1) || (layer->m_gameState.m_isDualMode && dead(layer->m_player2)))
+                layer->resetLevel();
+        });
+        auto* action = CCSequence::create(CCDelayTime::create(delay), again, nullptr);
+        action->setTag(kRetryTag);
+        runAction(action);
     }
     // 클리어: 라이브 관전 중이면 테스트 모드로 처리하고, 배틀이면 통계가 실제 기록에 남지 않게 테스트 모드와 복원을 적용한다.
     // 무결성 검사를 한 뒤 세션에 클리어를 알린다.
@@ -1803,11 +1825,12 @@ class $modify(VersusMatchPlayLayer, PlayLayer) {
         if (versus::battle::activeFor(this)) return;
         PlayLayer::showEndLayer();
     }
-    // 실제 맵 배틀에서는 New Best 연출을 보류한다.
+    // 실제 맵 배틀에서는 New Best 연출을 보류한다. noRetry면 재시작은 GD의 다른 창이 맡는다.
     void showNewBest(bool newReward, int orbs, int diamonds, bool demonKey, bool noRetry, bool noTitle) {
         if (versus::progress::realMap(this)) {
             log::info("Versus stars & orbs: New Best held back (reward {}, {} orbs, {} diamonds, key {})", newReward,
                       orbs, diamonds, demonKey);
+            s_retryHeld = !noRetry && (orbs > 0 || diamonds > 0);
             return;
         }
         PlayLayer::showNewBest(newReward, orbs, diamonds, demonKey, noRetry, noTitle);

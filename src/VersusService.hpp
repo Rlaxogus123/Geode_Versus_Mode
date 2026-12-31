@@ -497,6 +497,7 @@ struct RankedResult {
     double lossReduction = 0.;
     int fullLoss = 0;
     bool duel = false;
+    bool rerolled = false;  // 1.3.0: 대결 중에 둘 다 REROLL해서 결과 없이 끝난 판 (시즌 3)
 };
 // 이번 매치에서 나올 맵 범위 (티어별 마스크와 근거).
 struct RankedMapBand {
@@ -577,7 +578,8 @@ struct RankedDodge {
     int blockMinutes = 20, penaltyLosses = 2, penalties = 0, penaltyDelta = 0;
     int64_t blockedUntil = 0, penaltyAt = 0;
     int downloadFree = 2, downloadWeight = 2;
-    bool season2 = false;
+    bool season2 = false;  // 시즌 2부터의 닷지 스택 (컵들이 같이 쓴다)
+    int season = 1;
     std::string penaltyCup;
 };
 // 내 Ranked 상태 전체: 프로필, 대기열 정보, 진행 중인 매치, 듀얼 요청, 시즌과 컵.
@@ -602,6 +604,8 @@ struct RankedState {
     std::string cup;
     int ratingMax = 0;
     std::string matchCup;
+    // 1.3.0: 이 컵의 시즌이 끝났을 때 서버가 보내는 안내 문구 (열려 있는 시즌이면 빈 값).
+    std::string closed;
 };
 // Season 2 컵(리그) 구조: 컵 목록, 티어 표, 점수 규칙.
 struct Season2Cup {
@@ -885,10 +889,18 @@ struct MaintenanceInfo {
 inline constexpr char const* kMaintenancePrefix = "Server maintenance: ";
 bool isMaintenanceMessage(std::string const& message);
 std::string maintenanceTimeLeft(MaintenanceInfo const& info, int64_t serverNow);
-// 기본 시즌 번호와 종료 시각(서버 시각 ms), 남은 시간 문구.
+// 기본 시즌 번호와 종료 시각(서버 시각 ms, 0 = 종료일 미정), 남은 시간 문구.
+// 시즌이 바뀌는 건 서버가 알려 준다(X-Versus-Season): 시즌 3은 2027-01-01 00:00 KST부터이고,
+// 그 전에 이 버전을 받은 게임도 그때까지는 시즌 2 그대로다.
 inline constexpr int kSeasonDefault = 2;
 inline constexpr int64_t kSeasonEndsAtDefault = 1'798'729'200'000;
 std::string seasonTimeLeft(int season, int64_t endsAt, int64_t serverNow);
+// 랭크 컵 id: 시즌 2는 "standard" / "demon", 시즌 3부터는 "s3-standard" / "s3-demon".
+// cupKind = 컵의 종류("standard" / "demon": 맵, 라운지, 색), cupSeason = 컵의 시즌(빈 id는 시즌 1),
+// seasonCup = 그 시즌의 컵 id.
+int cupSeason(std::string_view cup);
+std::string cupKind(std::string_view cup);
+std::string seasonCup(int season, std::string_view kind);
 // 내가 보낸 신고의 처리 결과 알림 / 내 신고 목록 항목.
 struct ReportNotice {
     int64_t id = 0, handledAt = 0, banUntil = -1;
@@ -1063,6 +1075,9 @@ public:
     void setRankedCup(std::string cup);
     std::string const& rankedCup() const;
     bool season2() const { return !rankedCup().empty(); }
+    // 지금 고른 컵의 시즌 (컵이 없으면 1), 그리고 두 사람이 REROLL로 맵을 다시 뽑는 시즌인지 (시즌 2만 맵 밴).
+    int rankedSeason() const { return cupSeason(rankedCup()); }
+    bool rankedRerolls() const { return rankedSeason() != 2; }
     bool season2Access() const;
     void fetchSeason2Home(std::function<void(std::vector<Season2Cup>, std::string)> callback);
     void fetchSeason2Tiers(std::string cup, std::function<void(std::optional<Season2Tiers>, std::string)> callback);

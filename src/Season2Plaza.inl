@@ -773,8 +773,9 @@ public:
     }
     // 티어 표를 받아 구간 설정을 하고 축을 만든다 (demon 컵은 보이는 티어 수가 더 많다).
     void setTiers(Season2Tiers const& tiers) {
-        m_below = tiers.cup == "demon" ? 3 : 2;
-        m_above = tiers.cup == "demon" ? 4 : 3;
+        bool const demon = cupKind(tiers.cup) == "demon";
+        m_below = demon ? 3 : 2;
+        m_above = demon ? 4 : 3;
         m_tiers.clear();
         for (auto const& tier : tiers.tiers) m_tiers.emplace_back(tier.minRating, tier.tier);
         std::sort(m_tiers.begin(), m_tiers.end());

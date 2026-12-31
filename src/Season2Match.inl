@@ -1,5 +1,6 @@
 // Season 2 랭크 매치 연출 모음 (VersusUI.cpp에 #include되는 조각): 매치 발견 인트로(Season2Intro),
 // lounge로 돌아오는 낙하 연출(Season2Return), 맵 밴 보드(Season2BanBoard).
+// (Season 3도 인트로와 낙하 연출을 같이 쓴다. 시즌 3만의 장면은 Season3Match.inl)
 // s2match: 연출 공통 상수 / 이징 / 도우미 (칼 쥐는 위치 비율, 칼 길이, 양쪽 방 사이 간격 등).
 // sideOf는 서버가 준 side가 없으면 uid 사전순으로 -1(왼쪽) / 1(오른쪽)을 정한다.
 namespace s2match {
@@ -61,6 +62,7 @@ CCNodeRGBA* season2Sword(float length) {
 // 상대 아이콘이 화면을 가로질러 돌진해 칼이 부딪친다 (불꽃, 번개, 충격파, 화면 흔들림).
 // 이어서 화면이 어두워진 사이 내 아이콘을 매치 방 위치로 옮기고, 좌우로 갈라 세운 뒤 끝낸다.
 // 각 단계의 시각(초)은 아래 상수이며 update()가 경과 시간으로 진행한다.
+// 시즌 3은 칼을 드는 데까지 같고, 돌진 대신 격돌 장면(Season3FaceOff)이 나온 뒤 m_late초 늦게 같은 순서로 이어진다.
 class Season2Intro final : public CCNode {
 public:
     static constexpr float kZoomTime = .9f, kMarkHide = 1.05f;
@@ -94,11 +96,14 @@ private:
     CCLabelBMFont* m_title = nullptr;
     CCNode* m_block = nullptr;
     std::optional<CCPoint> m_blockAt;
+    Season3FaceOff* m_faceOff = nullptr;
+    float m_late = 0.f;
     std::function<void(bool)> m_done;
     std::function<void()> m_leave;
 
     // 제목 라벨(타이틀 그라디언트, 튀어나오는 애니메이션)을 만들고 lounge를 연출 모드로 바꾼 뒤 효과음을 낸다.
-    bool init(CCNode* host, PlayerProfile rival, int side, std::function<void(bool)> done, std::string const& title) {
+    bool init(CCNode* host, PlayerProfile rival, int side, std::function<void(bool)> done, std::string const& title,
+              bool faceOff) {
         if (!CCNode::init()) return false;
         setID("season2-match-intro"_spr);
         m_host = host;
@@ -118,12 +123,37 @@ private:
         m_title->setScale(.1f);
         m_title->runAction(CCEaseBackOut::create(CCScaleTo::create(.3f, scale)));
         m_title->setZOrder(10);
+        if (faceOff && (m_faceOff = Season3FaceOff::create(Service::get().profile(), m_rival))) {
+            m_late = faceoff::kDark - kDarkAt;
+            addChild(m_faceOff, 5);
+        }
         audio::play(audio::Cue::MatchFound);
         scheduleUpdate();
         return true;
     }
+    // 시즌 3의 격돌 장면을 진행한다. 내 아이콘은 라운지에서 서 있던 자리(모르면 화면 가운데)에서 오른쪽으로 물러서며 시작한다.
+    // 소리와 번쩍임은 시즌 1의 매치 발견 연출에 쓰던 것이고, 번쩍임은 부딪친 모습을 가리지 않게 더 짧고 옅다.
+    void faceStep(float t, std::optional<CCPoint> const& start) {
+        if (!m_faceOff || t < faceoff::kIn || m_moved) return;
+        auto const win = CCDirector::sharedDirector()->getWinSize();
+        if (m_sword) m_sword->setVisible(false); // (같은 자리에서 격돌 장면의 칼이 이어받는다)
+        if (!m_dashed && t >= faceoff::kClash - faceoff::kRush) {
+            m_dashed = true;
+            audio::play(audio::Cue::SwordFly);
+            audio::play(audio::Cue::SwordImpact); // (0.3초 뒤에 크게 울린다: 부딪치는 순간)
+        }
+        if (!m_faceOff->step(t, start.value_or(CCPoint{win.width / 2.f, win.height * .42f}))) return;
+        audio::fx("fx_ching");
+        auto* light = CCLayerColor::create(ccc4(255, 244, 219, 140));
+        addChild(light, 20);
+        light->runAction(CCSequence::create(CCFadeTo::create(.12f, 0), CCRemoveSelf::create(), nullptr));
+    }
     // 카메라 / 연출 모드 / 고정을 원래대로 돌리고 효과 노드를 제거한다.
     void restore() {
+        if (m_faceOff) {
+            m_faceOff->removeFromParent();
+            m_faceOff = nullptr;
+        }
         if (auto host = m_host.lock()) {
             lounge::camera(host.data(), 1.f, {}, 0.f, {});
             lounge::cinematic(host.data(), false);
@@ -452,7 +482,7 @@ private:
             m_sword->setOpacity(static_cast<GLubyte>(255.f * std::min(1.f, e * 1.4f)));
         }
         if (m_push >= 0.f) push(dt, spot, host);
-        if (t >= kDashAt && !m_dashed) {
+        if (t >= kDashAt && !m_dashed && !m_faceOff) {
             if (!m_dasher) {
                 m_dasher = CCNode::create();
                 player(m_dasher, m_rival, {}, 1.f);
@@ -518,10 +548,11 @@ private:
     }
     // leaveAtDark: 화면이 어두운 시점에 실행할 콜백 지정. lit / moved / placed: 진행 단계 조회. abort: 즉시 중단.
 public:
+    // faceOff: 시즌 3의 격돌 장면으로 (아니면 시즌 2의 돌진).
     static Season2Intro* create(CCNode* host, PlayerProfile rival, int side, std::function<void(bool)> done,
-                                std::string const& title = "MATCH FOUND!") {
+                                std::string const& title = "MATCH FOUND!", bool faceOff = false) {
         auto* node = new Season2Intro;
-        if (node->init(host, std::move(rival), side, std::move(done), title)) {
+        if (node->init(host, std::move(rival), side, std::move(done), title, faceOff)) {
             node->autorelease();
             return node;
         }
@@ -550,7 +581,7 @@ public:
         if (!m_away || m_finished) return;
         m_away = false;
         if (auto host = m_host.lock()) lounge::cinematic(host.data(), true);
-        m_time = std::max(m_time, kDarkAt + kDarkTime);
+        m_time = std::max(m_time, kDarkAt + kDarkTime + m_late);
     }
     // 매 프레임: 블록 설치, 줌 / 카메라 / 흔들림 적용, 단계별 stage(), 제목 제거, 암전 오버레이(어두워짐 -> 방 이동 ->
     // 밝아짐), 방 안에서 좌우 배치, kEnd에 종료.
@@ -583,29 +614,33 @@ public:
                            shake);
         }
         if (open && m_stage && !m_moved) stage(t, dt, spot, host.data());
-        if (m_title && t >= kTitleOut) {
-            m_title->runAction(CCSequence::create(CCFadeOut::create(.25f), CCRemoveSelf::create(), nullptr));
+        faceStep(t, open ? std::optional(host->convertToWorldSpace(spot)) : std::nullopt);
+        if (m_title && t >= (m_faceOff ? faceoff::kIn : kTitleOut)) {
+            m_title->runAction(
+                CCSequence::create(CCFadeOut::create(m_faceOff ? .15f : .25f), CCRemoveSelf::create(), nullptr));
             m_title = nullptr;
         }
-        if (t >= kDarkAt && !m_dark) {
+        // 암전부터는 시즌 2의 시간표를 그대로 쓴다 (시즌 3은 격돌 장면만큼 늦다).
+        float const after = t - m_late;
+        if (after >= kDarkAt && !m_dark) {
             m_dark = CCLayerColor::create(ccc4(0, 0, 0, 0));
             addChild(m_dark, 30);
         }
         if (m_dark) {
-            float const black = t < kLightAt ? std::clamp((t - kDarkAt) / kDarkTime, 0.f, 1.f)
-                                             : 1.f - std::clamp((t - kLightAt) / kLightTime, 0.f, 1.f);
+            float const black = after < kLightAt ? std::clamp((after - kDarkAt) / kDarkTime, 0.f, 1.f)
+                                                 : 1.f - std::clamp((after - kLightAt) / kLightTime, 0.f, 1.f);
             m_dark->setOpacity(static_cast<GLubyte>(255.f * black));
         }
-        if (t >= kDarkAt + kDarkTime && !m_moved) {
+        if (after >= kDarkAt + kDarkTime && !m_moved) {
             if (m_leave) {
                 leave();
                 return;
             }
             intoRoom();
         }
-        if (t >= kLightAt) m_lit = true;
-        if (t >= kSideAt) step(t);
-        if (t >= kEnd) finish();
+        if (after >= kLightAt) m_lit = true;
+        if (after >= kSideAt) step(after);
+        if (after >= kEnd) finish();
     }
 };
 

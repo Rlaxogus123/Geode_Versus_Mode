@@ -690,6 +690,7 @@ class VersusEntry final : public SceneLayer {
         m_seasonShown = text;
         m_season->setString(text.c_str());
         m_season->limitLabelWidth(m_seasonWidth, .3f, .18f);
+        if (placeSeasonPicker()) refreshProfile();  // (이 화면이 열려 있는 동안 새 시즌이 열렸을 때)
     }
     float m_seasonWidth = 150.f;
     CCLabelBMFont* m_status = nullptr;
@@ -723,11 +724,24 @@ class VersusEntry final : public SceneLayer {
             if (season.cup == m_profileCup) return m_profileCup;
         return {};
     }
+    // 새 시즌이 열리면 카드가 한 번만 새 시즌으로 넘어간다: 보던 컵의 종류(없으면 Standard)를 새 시즌의 컵으로.
+    // 그 뒤로는 플레이어가 고른 대로 둔다.
+    void followSeason() {
+        auto* mod = Mod::get();
+        int const season = Service::get().season();
+        if (season < 3 || !Service::get().season2Access() ||
+            season <= mod->getSavedValue<int64_t>("profile-season-seen", 2))
+            return;
+        mod->setSavedValue<int64_t>("profile-season-seen", season);
+        m_profileCup = seasonCup(season, m_profileCup.empty() ? std::string("standard") : cupKind(m_profileCup));
+        mod->setSavedValue("profile-season", m_profileCup);
+    }
     // 프로필 카드의 시즌 선택기를 만들거나, 시즌 수가 바뀌었을 때 다시 만든다. 선택은 저장한다.
     bool placeSeasonPicker() {
         if (!m_profilePanel) return false;
         auto seasons = profileSeasons();
         if (m_seasonPicker && m_seasonPicker->count() == seasons.size()) return false;
+        followSeason();
         if (m_seasonPicker) m_seasonPicker->removeFromParent();
         size_t index = 0;
         std::string const cup = shownCup();
@@ -1211,7 +1225,7 @@ class VersusEntry final : public SceneLayer {
         if (m_transitioning || !m_releaseCurrent || !Service::get().connected() || !Service::get().season2Access())
             return;
         if (!lounge::mapReady()) {
-            Notification::create("Season 2's lounge is loading - a moment...", NotificationIcon::Loading, 1.5f)->show();
+            Notification::create("The Ranked lounge is loading - a moment...", NotificationIcon::Loading, 1.5f)->show();
             return;
         }
         if (!Service::get().accountChoices().empty()) {

@@ -1732,12 +1732,12 @@ public:
         auto const age = Service::get().serverNow() - at;
         return at > 0 && age >= -5'000 && age < kRerollVoteWindowMs;
     }
-    // 리롤 가능 조건: Season 2가 아닌 Ranked 1v1에서 출발한 뒤 결과가 정해지지 않았을 때.
+    // 리롤 가능 조건: Ranked 1v1에서(맵 밴을 쓰는 Season 2는 빼고) 출발한 뒤 결과가 정해지지 않았을 때.
     bool rerollAvailable() const {
         if (!active || group || finished || leaving || !Service::get().isRankedMatch() || !sameBattle() ||
             Service::get().botBattle())
             return false;
-        if (Service::get().season2()) return false;
+        if (!Service::get().rankedRerolls()) return false;
         auto const& room = Service::get().room();
         return room->launch && room->launch->releasedAt > 0 && room->battle->finishedAt == 0 &&
                !resultLocked(local, rules) && !resultLocked(other, rules);

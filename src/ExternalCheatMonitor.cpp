@@ -642,10 +642,27 @@ ExternalCheatStatus attributeRuntimeSpeedhack() {
     return {};
 }
 
-// 허용되지 않은 모드(kBannedMods)가 로드되어 있으면 감지로 처리한다.
+// 허용되지 않은 모드(kBannedMods, kBannedModNames)가 로드되어 있으면 감지로 처리한다.
 namespace {
+// 이름으로 찾는 금지 모드 중 로드된 것의 키. 모드는 게임을 다시 켜야 바뀌므로 처음 물을 때 한 번만 찾는다.
+std::vector<std::string> const& bannedByNameLoaded() {
+    static std::vector<std::string> const found = [] {
+        std::vector<std::string> keys;
+        for (auto const& banned : kBannedModNames)
+            for (auto* mod : Loader::get()->getAllMods())
+                if (mod && mod->isLoaded() &&
+                    bannedByName(banned, std::string(mod->getID()), std::string(mod->getName()))) {
+                    log::info("Versus: {} ({}) counts as the banned mod {}", std::string(mod->getName()),
+                              std::string(mod->getID()), banned.name);
+                    keys.emplace_back(banned.key);
+                    break;
+                }
+        return keys;
+    }();
+    return found;
+}
 ExternalCheatStatus bannedModStatus() {
-    std::vector<std::string> loaded;
+    std::vector<std::string> loaded = bannedByNameLoaded();
     for (auto const& mod : kBannedMods)
         if (Loader::get()->isModLoaded(std::string(mod.key))) loaded.emplace_back(mod.key);
     return loaded.empty() ? ExternalCheatStatus{} : statusFor(kBannedModEnabled, "Unauthorized mod", loaded);
